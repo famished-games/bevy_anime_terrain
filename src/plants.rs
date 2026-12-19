@@ -4,6 +4,8 @@
 use std::sync::Arc;
 
 use bevy::{
+    ecs::system::SystemParam,
+    gltf::{Gltf, GltfMaterial, GltfMesh, GltfNode},
     mesh::{PrimitiveTopology, VertexAttributeValues},
     platform::collections::HashMap,
     prelude::*,
@@ -30,18 +32,19 @@ pub(crate) struct PlantLayer {
     pub style: StyleUniform,
     pub uniform: LayerUniform,
     pub map: Handle<Image>,
+    pub surfaces: Handle<Image>,
     pub heights: Handle<Image>,
     pub cover: Handle<Image>,
     pub haze_end: f32,
+    pub grid: Arc<PlantGrid>,
+    /// False for the chunks outside of every patch of this plant.
+    pub inhabited: Option<Arc<Vec<bool>>>,
     pub shared: Arc<LayerData>,
 }
 
-/// The part of a layer that never changes.
+/// The part of a layer that does not depend on the ground.
 pub(crate) struct LayerData {
     pub size: Vec2,
-    pub grid: Arc<PlantGrid>,
-    /// False for the chunks outside of every patch of this plant.
-    pub inhabited: Option<Vec<bool>>,
     /// Plants in a chunk next to the camera.
     pub count: u32,
     pub meshes: LayerMeshes,
@@ -65,7 +68,7 @@ pub(crate) struct Job {
 /// Plants handled by one job: the size of a workgroup in cull.wesl.
 pub(crate) const JOB: u32 = 64;
 
-impl LayerData {
+impl PlantLayer {
     /// Lists the plants that may be seen from `eye`, nearest first, and the most that
     /// can be drawn with each mesh. Everything is in the local space of the terrain.
     pub(crate) fn plan(
@@ -75,9 +78,9 @@ impl LayerData {
         range: f32,
         jobs: &mut Vec<Job>,
     ) -> [u32; LEVELS] {
-        let grid = &self.grid;
-        let side = self.size / grid.count.as_vec2();
-        let cell = |p: Vec2| ((p + self.size * 0.5) / side).floor();
+        let (grid, data) = (&self.grid, &self.shared);
+        let side = data.size / grid.count.as_vec2();
+        let cell = |p: Vec2| ((p + data.size * 0.5) / side).floor();
         let from = cell(eye.xz() - range).max(Vec2::ZERO);
         let to = cell(eye.xz() + range).min(grid.count.as_vec2() - 1.0);
         let mut capacity = [0; LEVELS];
@@ -86,16 +89,16 @@ impl LayerData {
         }
 
         let mut chunks = Vec::new();
-        let margin = Vec3::new(self.margin.x, 0.0, self.margin.x);
+        let margin = Vec3::new(data.margin.x, 0.0, data.margin.x);
         for z in from.y as u32..=to.y as u32 {
             for x in from.x as u32..=to.x as u32 {
                 let index = z * grid.count.x + x;
                 if self.inhabited.as_ref().is_some_and(|i| !i[index as usize]) {
                     continue;
                 }
-                let (low, high) = grid.bounds(UVec2::new(x, z), self.size);
+                let (low, high) = grid.bounds(UVec2::new(x, z), data.size);
                 let distance = distance_to_box(&[eye], low, high);
-                let (low, high) = (low - margin, high + margin + Vec3::Y * self.margin.y);
+                let (low, high) = (low - margin, high + margin + Vec3::Y * data.margin.y);
                 if distance <= range && planes.iter().all(|plane| reaches(*plane, low, high)) {
                     chunks.push((distance, index));
                 }
@@ -104,10 +107,9 @@ impl LayerData {
         // Nearest first: they hide the others, which then cost no pixels.
         chunks.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (distance, chunk) in chunks {
-            let level = self.meshes.level(distance / self.full_density_distance);
-            let needed =
-                needed_density(distance, self.full_density_distance, self.min_density);
-            let count = ((self.count as f32 * needed).ceil() as u32).min(self.count);
+            let level = data.meshes.level(distance / data.full_density_distance);
+            let needed = needed_density(distance, data.full_density_distance, data.min_density);
+            let count = ((data.count as f32 * needed).ceil() as u32).min(data.count);
             capacity[level] += count;
             for first in (0..count).step_by(JOB as usize) {
                 let count = (count - first).min(JOB);
@@ -172,43 +174,180 @@ pub(crate) struct PlantShape {
     pub radius: f32,
 }
 
-impl PlantShape {
-    pub(crate) fn read(mesh: &Mesh) -> Result<Self, &'static str> {
-        if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
-            return Err("the plant mesh must be a triangle list");
-        }
-        let Ok(VertexAttributeValues::Float32x3(positions)) =
-            mesh.try_attribute(Mesh::ATTRIBUTE_POSITION)
-        else {
-            return Err("the plant mesh has no readable positions (is it RENDER_WORLD only?)");
-        };
-        let petals: Vec<f32> = match mesh.try_attribute(Mesh::ATTRIBUTE_UV_0) {
-            Ok(VertexAttributeValues::Float32x2(uvs)) => uvs.iter().map(|uv| uv[0]).collect(),
-            _ => vec![0.0; positions.len()],
-        };
-        let indices: Vec<u32> = match mesh.indices() {
-            Some(indices) => indices.iter().map(|i| i as u32).collect(),
-            None => (0..positions.len() as u32).collect(),
-        };
+/// How the vertices of a mesh are coloured.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Coloring {
+    /// By UV.x: see [`PlantMesh::Custom`].
+    Uv,
+    /// The same choice for the whole mesh.
+    Mask(f32),
+    /// A colour of its own, whatever the layer says.
+    Own(Color),
+}
 
+impl PlantShape {
+    pub(crate) fn read(mesh: &Mesh) -> Result<Self, String> {
+        Self::join([(mesh, Mat4::IDENTITY, Coloring::Uv)])
+    }
+
+    fn join<'a>(
+        parts: impl IntoIterator<Item = (&'a Mesh, Mat4, Coloring)>,
+    ) -> Result<Self, String> {
+        let mut all =
+            Self { vertices: Vec::new(), indices: Vec::new(), height: 0.0, radius: 0.0 };
         // The shader needs no normals: merge the vertices that only differ by them.
-        let mut merged = Self {
-            height: positions.iter().map(|p| p[1]).fold(0.0, f32::max),
-            radius: positions.iter().map(|p| p[0].hypot(p[2])).fold(0.0, f32::max),
-            vertices: Vec::new(),
-            indices: Vec::new(),
-        };
         let mut known = HashMap::new();
-        for i in indices {
-            let [x, y, z] = positions[i as usize];
-            let vertex = [x, y, z, petals[i as usize]];
-            let index = *known.entry(vertex.map(f32::to_bits)).or_insert_with(|| {
-                merged.vertices.push(vertex);
-                merged.vertices.len() as u32 - 1
-            });
-            merged.indices.push(index);
+        for (mesh, transform, coloring) in parts {
+            if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
+                return Err("the plant mesh must be a triangle list".into());
+            }
+            let Ok(VertexAttributeValues::Float32x3(positions)) =
+                mesh.try_attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                return Err(
+                    "the plant mesh has no readable positions (is it RENDER_WORLD only?)".into()
+                );
+            };
+            let uvs = match mesh.try_attribute(Mesh::ATTRIBUTE_UV_0) {
+                Ok(VertexAttributeValues::Float32x2(uvs)) => Some(uvs),
+                _ => None,
+            };
+            let petal = |i: usize| match coloring {
+                Coloring::Uv => uvs.map_or(0.0, |uvs| uvs[i][0].max(0.0)),
+                Coloring::Mask(mask) => mask,
+                Coloring::Own(color) => packed(color),
+            };
+            let mut add = |i: usize| {
+                let p = transform.transform_point3(Vec3::from_array(positions[i]));
+                all.height = all.height.max(p.y);
+                all.radius = all.radius.max(p.xz().length());
+                let vertex = [p.x, p.y, p.z, petal(i)];
+                let index = *known.entry(vertex.map(f32::to_bits)).or_insert_with(|| {
+                    all.vertices.push(vertex);
+                    all.vertices.len() as u32 - 1
+                });
+                all.indices.push(index);
+            };
+            match mesh.indices() {
+                Some(indices) => indices.iter().for_each(&mut add),
+                None => (0..positions.len()).for_each(&mut add),
+            }
         }
-        Ok(merged)
+        if all.indices.is_empty() {
+            return Err("the plant mesh is empty".into());
+        }
+        Ok(all)
+    }
+}
+
+/// An sRGB colour as a negative whole number, exact in a float. Unpacked in plant.wesl.
+fn packed(color: Color) -> f32 {
+    let [r, g, b, _] = color.to_srgba().to_u8_array();
+    -(1.0 + (u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)) as f32)
+}
+
+/// Near, middle and far meshes of a layer.
+pub(crate) type Shapes = [Option<Result<PlantShape, String>>; LEVELS];
+
+/// The files asked for by [`PlantMesh::File`], kept loaded.
+#[derive(Resource, Default)]
+pub(crate) struct PlantFiles(HashMap<String, Handle<Gltf>>);
+
+/// Finds the meshes of the layers.
+#[derive(SystemParam)]
+pub(crate) struct PlantLibrary<'w> {
+    builtin: Res<'w, BuiltinPlants>,
+    files: ResMut<'w, PlantFiles>,
+    server: Res<'w, AssetServer>,
+    meshes: Res<'w, Assets<Mesh>>,
+    gltfs: Res<'w, Assets<Gltf>>,
+    nodes: Res<'w, Assets<GltfNode>>,
+    gltf_meshes: Res<'w, Assets<GltfMesh>>,
+    materials: Res<'w, Assets<GltfMaterial>>,
+}
+
+impl PlantLibrary<'_> {
+    /// `None` while some of them are loading.
+    pub(crate) fn shapes(&mut self, layer: &ScatterLayer) -> Option<Shapes> {
+        let meshes = [Some(&layer.mesh), layer.middle_mesh.as_ref(), layer.far_mesh.as_ref()];
+        let shapes = meshes.map(|mesh| mesh.map(|mesh| self.shape(mesh)));
+        let mut loaded = Shapes::default();
+        for (to, shape) in loaded.iter_mut().zip(shapes) {
+            if let Some(shape) = shape {
+                *to = Some(shape?);
+            }
+        }
+        Some(loaded)
+    }
+
+    fn shape(&mut self, mesh: &PlantMesh) -> Option<Result<PlantShape, String>> {
+        let handle = match mesh {
+            PlantMesh::File(path) => return self.file(path),
+            PlantMesh::Custom(handle) => handle,
+            builtin => self.builtin.0.get(builtin.builtin_name())?,
+        };
+        if let Some(mesh) = self.meshes.get(handle) {
+            return Some(PlantShape::read(mesh));
+        }
+        let failed = self.server.get_load_state(handle).is_some_and(|state| state.is_failed());
+        failed.then(|| Err("the plant mesh failed to load".into()))
+    }
+
+    fn file(&mut self, path: &str) -> Option<Result<PlantShape, String>> {
+        if path.is_empty() {
+            return Some(Err("no file was chosen for the plant".into()));
+        }
+        let handle = match self.files.0.get(path) {
+            Some(handle) => handle.clone(),
+            None => {
+                let handle: Handle<Gltf> = self.server.load(path.to_owned());
+                self.files.0.insert(path.to_owned(), handle.clone());
+                handle
+            }
+        };
+        if self.server.recursive_dependency_load_state(&handle).is_failed() {
+            return Some(Err(format!("{path} failed to load")));
+        }
+        if !self.server.is_loaded_with_dependencies(&handle) {
+            return None;
+        }
+        let gltf = self.gltfs.get(&handle)?;
+        let children: Vec<_> = gltf
+            .nodes
+            .iter()
+            .filter_map(|node| self.nodes.get(node))
+            .flat_map(|node| node.children.iter().map(Handle::id))
+            .collect();
+        let roots = gltf.nodes.iter().filter(|node| !children.contains(&node.id()));
+        let mut stack: Vec<_> = roots.map(|node| (node, Mat4::IDENTITY)).collect();
+        let mut parts = Vec::new();
+        while let Some((node, parent)) = stack.pop() {
+            let node = self.nodes.get(node)?;
+            let transform = parent * node.transform.to_matrix();
+            stack.extend(node.children.iter().map(|child| (child, transform)));
+            let Some(mesh) = &node.mesh else { continue };
+            for primitive in &self.gltf_meshes.get(mesh)?.primitives {
+                let coloring = primitive.material.as_ref().map_or(Coloring::Uv, |material| {
+                    let names = &gltf.named_materials;
+                    let name = names.iter().find(|(_, named)| *named == material);
+                    let color = self.materials.get(material).map(|material| material.base_color);
+                    coloring(name.map(|(name, _)| &**name), color)
+                });
+                parts.push((self.meshes.get(&primitive.mesh)?, transform, coloring));
+            }
+        }
+        Some(PlantShape::join(parts).map_err(|reason| format!("{path}: {reason}")))
+    }
+}
+
+/// Materials called `grass`, `center` or `tint` take the colours of the layer. Blender
+/// may add a number to these names.
+fn coloring(name: Option<&str>, color: Option<Color>) -> Coloring {
+    match name.map(|name| name.split('.').next().unwrap_or(name).to_lowercase()).as_deref() {
+        Some("grass") => Coloring::Mask(0.0),
+        Some("center") => Coloring::Mask(0.5),
+        Some("tint" | "tints") => Coloring::Mask(1.0),
+        _ => color.map_or(Coloring::Uv, Coloring::Own),
     }
 }
 
@@ -275,29 +414,6 @@ impl LayerMeshes {
     }
 }
 
-impl ScatterLayer {
-    pub(crate) fn meshes(&self) -> [Option<&PlantMesh>; LEVELS] {
-        [Some(&self.mesh), self.middle_mesh.as_ref(), self.far_mesh.as_ref()]
-    }
-}
-
-impl BuiltinPlants {
-    pub(crate) fn resolve<'a>(&'a self, mesh: &'a PlantMesh) -> &'a Handle<Mesh> {
-        match mesh {
-            PlantMesh::Grass => &self.grass,
-            PlantMesh::GrassFar => &self.grass_far,
-            PlantMesh::Flower => &self.flower,
-            PlantMesh::Poppy => &self.poppy,
-            PlantMesh::PoppyMiddle => &self.poppy_middle,
-            PlantMesh::PoppyFar => &self.poppy_far,
-            PlantMesh::DeadTree => &self.dead_tree,
-            PlantMesh::BarbedWire => &self.barbed_wire,
-            PlantMesh::BarbedWireFar => &self.barbed_wire_far,
-            PlantMesh::Custom(handle) => handle,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,22 +423,52 @@ mod tests {
     }
 
     /// 400 m by 400 m, flat, 100 plants per chunk of 10 m.
-    fn layer() -> LayerData {
+    fn layer() -> PlantLayer {
         let shape = triangle();
-        LayerData {
+        let shared = LayerData {
             size: Vec2::splat(400.0),
-            grid: Arc::new(PlantGrid {
-                count: UVec2::splat(40),
-                heights: vec![Vec2::ZERO; 1600],
-            }),
-            inhabited: None,
             count: 100,
             meshes: LayerMeshes::new([Some(&shape), Some(&shape), Some(&shape)]),
             margin: Vec2::ONE,
             max_distance: 300.0,
             full_density_distance: 20.0,
             min_density: 0.1,
+        };
+        PlantLayer {
+            style: default(),
+            uniform: default(),
+            map: default(),
+            surfaces: default(),
+            heights: default(),
+            cover: default(),
+            haze_end: 1000.0,
+            grid: Arc::new(PlantGrid {
+                count: UVec2::splat(40),
+                heights: vec![Vec2::ZERO; 1600],
+            }),
+            inhabited: None,
+            shared: Arc::new(shared),
         }
+    }
+
+    #[test]
+    fn colors_come_from_the_materials() {
+        let white = Some(Color::WHITE);
+        assert_eq!(coloring(Some("Tint.001"), white), Coloring::Mask(1.0));
+        assert_eq!(coloring(Some("Bark"), white), Coloring::Own(Color::WHITE));
+        assert_eq!(coloring(None, None), Coloring::Uv);
+        assert_eq!(packed(Color::WHITE), -16_777_216.0);
+        assert_eq!(packed(Color::BLACK), -1.0);
+    }
+
+    #[test]
+    fn parts_are_joined_and_moved() {
+        let mesh = Mesh::from(Cuboid::from_length(1.0));
+        let up = Mat4::from_translation(Vec3::Y * 2.0);
+        let parts = [(&mesh, Mat4::IDENTITY, Coloring::Mask(1.0)), (&mesh, up, Coloring::Uv)];
+        let shape = PlantShape::join(parts).unwrap();
+        assert_eq!((shape.height, shape.indices.len()), (2.5, 72));
+        assert!(PlantShape::join([]).is_err());
     }
 
     #[test]
@@ -342,7 +488,7 @@ mod tests {
             Some(MeshRange { first_index: 192, index_count: 192, base_vertex: 192, bunch: 64 })
         );
         assert_eq!([1.0, 1.9, 2.1].map(|d| meshes.level(d)), [0, 0, 2]);
-        assert_eq!([0.5, 1.0, 2.1, 2.6].map(|d| layer().meshes.level(d)), [0, 1, 1, 2]);
+        assert_eq!([0.5, 1.0, 2.1, 2.6].map(|d| layer().shared.meshes.level(d)), [0, 1, 1, 2]);
     }
 
     #[test]
@@ -353,13 +499,13 @@ mod tests {
         let capacity = layer.plan(eye, &[], 100.0, &mut everything);
         let mut planned = [0; LEVELS];
         for job in &everything {
-            assert!((1..=JOB).contains(&job.count) && job.first + job.count <= layer.count);
+            assert!((1..=JOB).contains(&job.count) && job.first + job.count <= layer.shared.count);
             planned[job.level as usize] += job.count;
         }
         assert_eq!(planned, capacity);
         // The chunk around the eye comes first, and in full.
         assert_eq!(everything[0].chunk, 20 * 40 + 20);
-        assert_eq!(everything[1].count, layer.count - JOB);
+        assert_eq!(everything[1].count, layer.shared.count - JOB);
 
         // Looking towards +X only.
         let mut ahead = Vec::new();

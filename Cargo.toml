@@ -5,9 +5,16 @@ edition = "2024"
 description = "Generic anime-style terrain plugin for Bevy: painted mask, instanced grass, baked normals, cel shading and wind."
 license = "MIT OR Apache-2.0"
 
+[workspace]
+members = ["editor"]
+
 [dependencies]
-bevy = "0.20.1"
+base64 = "0.23.1"
+bevy = { version = "0.20.1", features = ["serialize"] }
 bytemuck = { version = "1", features = ["derive"] }
+flate2 = "1.1"
+ron = "0.12"
+serde = { version = "1", features = ["derive"] }
 
 # Fast dev builds: optimise dependencies, keep our own code quick to compile.
 [profile.dev]

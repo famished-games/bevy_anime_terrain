@@ -12,6 +12,8 @@ struct Layer {
     misc: vec4<f32>,
     // grows on grass, grows on bare ground, radius and height of the mesh
     habitat: vec4<f32>,
+    // grows on rock, on snow, on sand
+    surfaces: vec4<f32>,
     // jitter in metres, size variation, maximum distance, rows of chunks
     scatter: vec4<f32>,
     // columns of chunks, seed, cells of the height grid (zw)

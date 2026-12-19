@@ -35,6 +35,8 @@ pub(crate) struct GroundTile {
     coarsest: u32,
     /// Cells per quad of the current mesh.
     step: u32,
+    /// The ground changed since the current mesh.
+    stale: bool,
 }
 
 impl GroundTile {
@@ -46,20 +48,34 @@ impl GroundTile {
             .map(|tile| {
                 let min = tile * side;
                 let cells = URect { min, max: (min + side).min(data.cells) };
-                let heights = data.height_range(cells);
-                let (a, b) = (data.vertex_position(cells.min), data.vertex_position(cells.max));
-                // Larger quads would cut through the roads.
-                let road = data.roads.as_ref().is_some_and(|roads| roads.touches(a, b));
-                let coarsest = if road { ROAD_COARSEST } else { COARSEST };
-                Self {
+                let mut tile = Self {
                     cells,
-                    low: Vec3::new(a.x, heights.x, a.y),
-                    high: Vec3::new(b.x, heights.y, b.y),
-                    coarsest,
-                    step: coarsest,
-                }
+                    low: Vec3::ZERO,
+                    high: Vec3::ZERO,
+                    coarsest: COARSEST,
+                    step: COARSEST,
+                    stale: false,
+                };
+                tile.measure(data);
+                Self { step: tile.coarsest, stale: false, ..tile }
             })
             .collect()
+    }
+
+    /// Whether some of its vertices are in a rectangle (`max` excluded).
+    pub(crate) fn touches(&self, vertices: URect) -> bool {
+        self.cells.min.cmplt(vertices.max).all() && self.cells.max.cmpge(vertices.min).all()
+    }
+
+    /// Takes a change of the ground into account.
+    pub(crate) fn measure(&mut self, data: &TerrainData) {
+        let heights = data.height_range(self.cells);
+        let (a, b) = (data.vertex_position(self.cells.min), data.vertex_position(self.cells.max));
+        (self.low, self.high) = (Vec3::new(a.x, heights.x, a.y), Vec3::new(b.x, heights.y, b.y));
+        // Larger quads would cut through the roads.
+        let road = data.roads.as_ref().is_some_and(|roads| roads.touches(a, b));
+        self.coarsest = if road { ROAD_COARSEST } else { COARSEST };
+        self.stale = true;
     }
 
     pub(crate) fn coarse_mesh(&self, data: &TerrainData) -> Mesh {
@@ -154,7 +170,8 @@ pub(crate) fn refine_ground(
                 let step_at = |distance| step_at(distance, width).min(tile.coarsest);
                 let step = step_at(distance);
                 // Only coarsen once well inside the next level, to avoid flickering.
-                let stale = step < tile.step || step_at(distance * 0.85) > tile.step;
+                let stale =
+                    tile.stale || step < tile.step || step_at(distance * 0.85) > tile.step;
                 stale.then_some((distance, child, step))
             })
             .collect();
@@ -164,16 +181,21 @@ pub(crate) fn refine_ground(
                 return;
             }
             let Ok((mut tile, mut mesh)) = tiles.get_mut(child) else { continue };
-            tile.step = step;
+            (tile.step, tile.stale) = (step, false);
             mesh.0 = meshes.add(tile.mesh(data, step));
         }
     }
 }
 
+/// How far the sea goes beyond the terrain.
+const SEA: f32 = 4000.0;
+
 /// One flat sheet, which the ground cuts along the shores.
 pub(crate) fn water_mesh(data: &TerrainData, level: f32) -> Mesh {
     let half = data.size() * 0.5;
-    let corners = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
+    let beyond = if data.sea { SEA / data.size() } else { Vec2::ZERO };
+    let (a, b) = (-beyond, 1.0 + beyond);
+    let corners = [[a.x, a.y], [a.x, b.y], [b.x, a.y], [b.x, b.y]];
     let position =
         |uv: [f32; 2]| [(uv[0] * 2.0 - 1.0) * half.x, level, (uv[1] * 2.0 - 1.0) * half.y];
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())

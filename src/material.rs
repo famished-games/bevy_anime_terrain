@@ -32,6 +32,15 @@ pub(crate) struct StyleUniform {
     asphalt_shadow: Vec4,
     road_lines: Vec4,
     sidewalk: Vec4,
+    shallow_water: Vec4,
+    foam: Vec4,
+    rock_a: Vec4,
+    rock_b: Vec4,
+    rock_shadow: Vec4,
+    snow: Vec4,
+    snow_shadow: Vec4,
+    sand: Vec4,
+    sand_shadow: Vec4,
 }
 
 pub(crate) fn linear(color: Color) -> Vec4 {
@@ -65,12 +74,21 @@ impl StyleUniform {
                 s.haze_range.y.max(s.haze_range.x + 0.01),
             ),
             water: linear(s.water),
-            wet: Vec4::new(s.wetness, data.water_level.unwrap_or(-1e9), data.far_distance, 0.0),
+            wet: Vec4::new(s.wetness, data.water_level.unwrap_or(-1e9), data.far_distance, f32::from(data.sea)),
             far_tint: data.far_tint,
             asphalt: linear(s.asphalt),
             asphalt_shadow: linear(s.asphalt_shadow),
             road_lines: linear(s.road_lines),
             sidewalk: linear(s.sidewalk),
+            shallow_water: linear(s.shallow_water),
+            foam: linear(s.foam),
+            rock_a: linear(s.rock[0]),
+            rock_b: linear(s.rock[1]),
+            rock_shadow: linear(s.rock_shadow),
+            snow: linear(s.snow),
+            snow_shadow: linear(s.snow_shadow),
+            sand: linear(s.sand),
+            sand_shadow: linear(s.sand_shadow),
         }
     }
 }
@@ -83,6 +101,7 @@ pub(crate) struct LayerUniform {
     shape: Vec4,
     misc: Vec4,
     habitat: Vec4,
+    surfaces: Vec4,
     scatter: Vec4,
     grid: UVec4,
     clock: Vec4,
@@ -97,6 +116,9 @@ impl LayerUniform {
         seed: u32,
         mesh: &PlantShape,
     ) -> Self {
+        let on = |habitats: [Habitat; 2]| {
+            f32::from(layer.habitat == Habitat::Anywhere || habitats.contains(&layer.habitat))
+        };
         Self {
             tints: layer.tints.map(linear),
             center: linear(layer.center),
@@ -113,10 +135,16 @@ impl LayerUniform {
                 f32::from(layer.shading == Shading::Faceted),
             ),
             habitat: Vec4::new(
-                f32::from(layer.habitat != Habitat::BareGround),
-                f32::from(layer.habitat != Habitat::Grass),
+                on([Habitat::Grass, Habitat::Soil]),
+                on([Habitat::BareGround, Habitat::Soil]),
                 mesh.radius,
                 mesh.height,
+            ),
+            surfaces: Vec4::new(
+                on([Habitat::Rock, Habitat::Rock]),
+                on([Habitat::Snow, Habitat::Soil]),
+                on([Habitat::Sand, Habitat::BareGround]),
+                0.0,
             ),
             scatter: Vec4::new(
                 0.6 / layer.density.max(0.01).sqrt(),
@@ -142,6 +170,8 @@ pub struct GroundMaterial {
     #[texture(1)]
     #[sampler(2)]
     pub(crate) map: Handle<Image>,
+    #[texture(3)]
+    pub(crate) surfaces: Handle<Image>,
 }
 
 impl Material for GroundMaterial {

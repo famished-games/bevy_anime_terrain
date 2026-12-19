@@ -1,9 +1,9 @@
 //! Turns an [`AnimeTerrain`] into heights, maps and meshes, in the background.
+//!
+//! When the recipe changes, only what differs from the previous one is computed again:
+//! a brush stroke or a new road updates the ground around it, not the whole terrain.
 
-use std::{
-    sync::{Arc, Mutex},
-    thread,
-};
+use std::sync::Arc;
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -16,23 +16,16 @@ use bevy::{
 };
 
 use crate::{
-    data::smoothstep,
+    edits::EditGrid,
     ground::{water_mesh, GroundTile},
-    material::{linear, GroundMaterial, LayerUniform, StyleUniform},
-    noise::{fbm, hash, noise, random},
-    plants::{LayerData, LayerMeshes, PlantGrid, PlantLayer, PlantShape, LEVELS},
+    material::{GroundMaterial, LayerUniform, StyleUniform},
+    plants::{LayerData, LayerMeshes, PlantGrid, PlantLayer, PlantLibrary, Shapes, LEVELS},
     road_mesh::{road_parts, RoadMaterial, RoadPart, RoadUniform},
     roads::RoadMap,
+    site::{far_cover, in_parallel, layer_seed, LayerCover, Site, Window},
     upload::{MapUpdate, MapUpdates},
-    AnimeTerrain, AnimeTerrainStyle, BuiltinPlants, GrassSource, Habitat, HeightSource, Shading,
-    TerrainData,
+    AnimeTerrain, AnimeTerrainStyle, GrassSource, HeightSource, ScatterLayer, TerrainData,
 };
-
-/// Largest side of the map texture. Larger terrains get larger texels.
-const MAX_MAP: f32 = 4096.0;
-/// Most cells of the height grid on each axis: the size limit of common textures.
-const MAX_CELLS: f32 = 8191.0;
-const MAX_COVER: f32 = 2048.0;
 
 /// The terrain must be built, as soon as the assets it refers to are loaded.
 #[derive(Component)]
@@ -46,43 +39,134 @@ pub(crate) struct Building(Task<Built>);
 #[derive(Component)]
 pub(crate) struct Generated;
 
-/// Assets to update when the style or the mask changes.
+/// Assets to update when the style, the mask or the recipe changes.
 #[derive(Component)]
 pub(crate) struct TerrainAssets {
+    /// The recipe this was built from.
+    built: AnimeTerrain,
     map: Handle<Image>,
+    surfaces: Handle<Image>,
+    heights: Handle<Image>,
     ground: Handle<GroundMaterial>,
-    roads: Vec<Handle<RoadMaterial>>,
+    road_materials: Vec<(RoadUniform, Handle<RoadMaterial>)>,
+    road_parts: Vec<Entity>,
     plants: Vec<Entity>,
+    grid: Arc<PlantGrid>,
+    covers: Vec<BuiltCover>,
 }
 
-/// Near, middle and far meshes of a layer.
-type Shapes = [Option<Result<PlantShape, &'static str>>; LEVELS];
+/// The cover of a layer, kept as long as what it depends on does not change.
+#[derive(Clone)]
+struct BuiltCover {
+    key: CoverKey,
+    image: Handle<Image>,
+    inhabited: Option<Arc<Vec<bool>>>,
+}
+
+#[derive(Clone, PartialEq)]
+struct CoverKey {
+    coverage: f32,
+    patch_size: f32,
+    painted: EditGrid<i8>,
+    seed: u32,
+}
+
+impl CoverKey {
+    fn new(layer: &ScatterLayer, seed: u32) -> Self {
+        let ScatterLayer { coverage, patch_size, ref painted, .. } = *layer;
+        Self { coverage, patch_size, painted: painted.clone(), seed }
+    }
+}
+
+/// What differs between two recipes.
+#[derive(Debug, Default)]
+struct Changes {
+    /// The whole terrain must be computed again.
+    everything: bool,
+    areas: Vec<Rect>,
+    roads: bool,
+    layers: bool,
+}
+
+impl Changes {
+    fn all() -> Self {
+        Self { everything: true, areas: Vec::new(), roads: true, layers: true }
+    }
+
+    fn between(old: &AnimeTerrain, new: &AnimeTerrain) -> Self {
+        // Whatever is not handled below needs a complete build.
+        let same = AnimeTerrain {
+            landforms: new.landforms.clone(),
+            sculpt: new.sculpt.clone(),
+            paint: new.paint.clone(),
+            roads: new.roads.clone(),
+            road_plan: new.road_plan.clone(),
+            layers: new.layers.clone(),
+            props: new.props.clone(),
+            ..old.clone()
+        };
+        if same != *new {
+            return Self::all();
+        }
+        let mut areas = Vec::new();
+        for (a, b) in [(&old.landforms, &new.landforms), (&new.landforms, &old.landforms)] {
+            let changed = a.iter().enumerate().filter(|(i, shape)| b.get(*i) != Some(shape));
+            areas.extend(changed.map(|(_, shape)| shape.area()));
+        }
+        old.sculpt.changes(&new.sculpt, &mut areas);
+        let reshaped = !areas.is_empty();
+        old.paint.changes(&new.paint, &mut areas);
+        Self {
+            everything: false,
+            areas,
+            // Roads follow the ground.
+            roads: (reshaped && !(new.roads.is_empty() && new.road_plan.is_empty()))
+                || old.roads != new.roads
+                || old.road_plan != new.road_plan,
+            layers: old.layers != new.layers,
+        }
+    }
+}
 
 struct Recipe {
     terrain: AnimeTerrain,
+    changes: Changes,
     height_image: Option<Image>,
     grass_image: Option<Image>,
-    /// For each layer.
+    /// For each layer, if they changed.
     shapes: Vec<Shapes>,
+    /// Those that are already built.
+    covers: Vec<CoverKey>,
+    old_roads: Option<Arc<RoadMap>>,
 }
 
 struct Built {
     terrain: AnimeTerrain,
-    data: TerrainData,
-    /// The baked map of [`TerrainData::bake`].
-    map: Image,
-    heights: Image,
-    tiles: Vec<(GroundTile, Mesh)>,
-    roads: Vec<RoadPart>,
-    grid: PlantGrid,
-    layers: Vec<(Shapes, Option<Cover>)>,
+    patches: Vec<Patch>,
+    complete: Option<Complete>,
+    /// If they changed.
+    roads: Option<(Option<Arc<RoadMap>>, Vec<RoadPart>)>,
+    layers: Option<(Vec<Shapes>, Vec<KeyedCover>)>,
 }
 
-/// Where the patches of a layer are.
-struct Cover {
-    size: UVec2,
-    texels: Vec<u8>,
-    inhabited: Vec<bool>,
+type KeyedCover = (CoverKey, Option<LayerCover>);
+
+/// A part of the terrain, computed again.
+struct Patch {
+    data: TerrainData,
+    window: Window,
+    map: Vec<u8>,
+    surfaces: Vec<u8>,
+    heights: Vec<u8>,
+}
+
+struct Complete {
+    data: TerrainData,
+    map: Image,
+    surfaces: Image,
+    heights: Image,
+    tiles: Vec<(GroundTile, Mesh)>,
+    grid: PlantGrid,
 }
 
 pub(crate) fn mark_changed(mut commands: Commands, changed: Query<Entity, Changed<AnimeTerrain>>) {
@@ -91,172 +175,319 @@ pub(crate) fn mark_changed(mut commands: Commands, changed: Query<Entity, Change
     }
 }
 
+type ToBuild<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static AnimeTerrain, Option<&'static TerrainAssets>, Option<&'static TerrainData>),
+    (With<Pending>, Without<Building>),
+>;
+
 pub(crate) fn start_builds(
     mut commands: Commands,
-    pending: Query<(Entity, &AnimeTerrain), With<Pending>>,
-    builtin: Res<BuiltinPlants>,
+    pending: ToBuild,
+    mut library: PlantLibrary,
     server: Res<AssetServer>,
     images: Res<Assets<Image>>,
-    meshes: Res<Assets<Mesh>>,
 ) {
-    for (entity, terrain) in &pending {
-        if let Some(path) = failed_dependency(terrain, &builtin, &server) {
+    for (entity, terrain, assets, data) in &pending {
+        if let Some(path) = failed_image(terrain, &server) {
             error!("anime terrain {entity} cannot be built: {path} failed to load");
             commands.entity(entity).remove::<Pending>();
             continue;
         }
-        // `None` while something is loading.
-        let recipe = || {
-            let shape = |mesh| meshes.get(builtin.resolve(mesh)).map(PlantShape::read);
-            let shapes = terrain.layers.iter().map(|layer| {
-                let mut shapes = Shapes::default();
-                for (to, mesh) in shapes.iter_mut().zip(layer.meshes()) {
-                    if let Some(mesh) = mesh {
-                        *to = Some(shape(mesh)?);
-                    }
-                }
-                Some(shapes)
-            });
-            Some(Recipe {
-                shapes: shapes.collect::<Option<_>>()?,
-                height_image: match &terrain.height {
-                    HeightSource::Image { image, .. } => Some(images.get(image)?.clone()),
-                    _ => None,
-                },
-                grass_image: match &terrain.grass {
-                    GrassSource::Image(image) => Some(images.get(image)?.clone()),
-                    _ => None,
-                },
-                terrain: terrain.clone(),
-            })
+        let changes =
+            assets.map_or_else(Changes::all, |assets| Changes::between(&assets.built, terrain));
+        let shapes = if changes.layers {
+            // Asks for all the missing files at once.
+            let shapes: Vec<_> = terrain.layers.iter().map(|layer| library.shapes(layer)).collect();
+            shapes.into_iter().collect::<Option<_>>()
+        } else {
+            Some(Vec::new())
         };
-        if let Some(recipe) = recipe() {
-            let task = AsyncComputeTaskPool::get().spawn(async move { build(recipe) });
-            commands.entity(entity).insert(Building(task)).remove::<Pending>();
-        }
+        let height_image = match &terrain.height {
+            HeightSource::Image { image, .. } => images.get(image).cloned().map(Some),
+            _ => Some(None),
+        };
+        let grass_image = match &terrain.grass {
+            GrassSource::Image(image) => images.get(image).cloned().map(Some),
+            _ => Some(None),
+        };
+        // `None` while something is loading.
+        let (Some(shapes), Some(height_image), Some(grass_image)) =
+            (shapes, height_image, grass_image)
+        else {
+            continue;
+        };
+        let covers = assets.into_iter().flat_map(|assets| &assets.covers);
+        let recipe = Recipe {
+            terrain: terrain.clone(),
+            changes,
+            height_image,
+            grass_image,
+            shapes,
+            covers: covers.map(|cover| cover.key.clone()).collect(),
+            old_roads: data.and_then(|data| data.roads.clone()),
+        };
+        let task = AsyncComputeTaskPool::get().spawn(async move { build(recipe) });
+        commands.entity(entity).insert(Building(task)).remove::<Pending>();
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+type InProgress<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static mut Building,
+        &'static AnimeTerrainStyle,
+        Option<&'static Children>,
+        Option<&'static mut TerrainData>,
+        Option<&'static mut TerrainAssets>,
+    ),
+>;
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn finish_builds(
     mut commands: Commands,
-    mut building: Query<(Entity, &mut Building, &AnimeTerrainStyle, Option<&Children>)>,
+    mut building: InProgress,
     generated: Query<(), With<Generated>>,
+    mut tiles: Query<&mut GroundTile>,
+    mut layers: Query<&mut PlantLayer>,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut ground_materials: ResMut<Assets<GroundMaterial>>,
     mut road_materials: ResMut<Assets<RoadMaterial>>,
+    mut updates: ResMut<MapUpdates>,
 ) {
-    for (entity, mut task, style, children) in &mut building {
+    for (entity, mut task, style, children, mut data, mut assets) in &mut building {
         let Some(built) = check_ready(&mut task.0) else { continue };
-        let Built { terrain, data, map, heights, tiles, roads, grid, layers } = built;
-        for child in children.into_iter().flatten() {
-            if generated.contains(*child) {
-                commands.entity(*child).despawn();
-            }
-        }
+        commands.entity(entity).remove::<Building>();
+        let Built { terrain, patches, complete, roads, layers: new_layers } = built;
 
-        let map = images.add(map);
-        let heights = images.add(heights);
-        let uniform = StyleUniform::new(style, &data);
-        let ground =
-            ground_materials.add(GroundMaterial { style: uniform.clone(), map: map.clone() });
-
-        // One material for each kind of road.
-        let mut kinds: Vec<(RoadUniform, Handle<RoadMaterial>)> = Vec::new();
-        for RoadPart { road, mesh, stands } in roads {
-            let known = kinds.iter().find(|(kind, _)| *kind == road).map(|(_, m)| m.clone());
-            let material = known.unwrap_or_else(|| {
-                let material = RoadMaterial { style: uniform.clone(), road: road.clone() };
-                let material = road_materials.add(material);
-                kinds.push((road, material.clone()));
-                material
-            });
-            let mut part = commands.spawn((
-                Generated,
-                Mesh3d(meshes.add(mesh)),
-                MeshMaterial3d(material),
-                ChildOf(entity),
-            ));
-            if !stands {
-                part.insert(NotShadowCaster);
-            }
-        }
-        let roads = kinds.into_iter().map(|(_, material)| material).collect();
-
-        commands.entity(entity).with_children(|parent| {
-            for (tile, mesh) in tiles {
-                let mut tile = parent.spawn((
-                    Generated,
-                    tile,
-                    Mesh3d(meshes.add(mesh)),
-                    MeshMaterial3d(ground.clone()),
-                ));
-                if !terrain.ground_casts_shadows {
-                    tile.insert(NotShadowCaster);
+        let mut fresh = None;
+        if let Some(Complete { data, map, surfaces, heights, tiles, grid }) = complete {
+            for child in children.into_iter().flatten() {
+                if generated.contains(*child) {
+                    commands.entity(*child).despawn();
                 }
             }
-            if let Some(level) = data.water_level {
-                parent.spawn((
-                    Generated,
-                    Mesh3d(meshes.add(water_mesh(&data, level))),
-                    MeshMaterial3d(ground.clone()),
-                    NotShadowCaster,
-                ));
-            }
-        });
-
-        let everywhere = images.add(texture(UVec2::ONE, vec![255], TextureFormat::R8Unorm));
-        let grid = Arc::new(grid);
-        let mut plants = Vec::new();
-        for (index, (layer, (shapes, cover))) in terrain.layers.iter().zip(layers).enumerate() {
-            let mut usable = [const { None }; LEVELS];
-            for (to, shape) in usable.iter_mut().zip(shapes) {
-                match shape.transpose() {
-                    Ok(shape) => *to = shape,
-                    Err(reason) => error!("anime terrain {entity}, layer {index}: {reason}"),
-                }
-            }
-            let Some(near) = &usable[0] else { continue };
-            let chunk_area = (data.size / grid.count.as_vec2()).element_product();
-            let count = ((layer.density * chunk_area).round() as u32).clamp(1, 1 << 16);
-            let seed = layer_seed(&terrain, index);
-            let (cover, inhabited) = match cover {
-                Some(Cover { size, texels, inhabited }) => {
-                    (images.add(texture(size, texels, TextureFormat::R8Unorm)), Some(inhabited))
-                }
-                None => (everywhere.clone(), None),
-            };
-            // Room for the widest, tallest, most bent plant.
-            let up = near.height * layer.height * (1.0 + layer.size_variation);
-            let side = near.radius * layer.width * (1.0 + layer.size_variation) * 2.5 + up * 1.5;
-            let layer = PlantLayer {
-                style: uniform.clone(),
-                uniform: LayerUniform::new(layer, count, grid.count, data.cells, seed, near),
+            let (map, surfaces) = (images.add(map), images.add(surfaces));
+            let ground = ground_materials.add(GroundMaterial {
+                style: StyleUniform::new(style, &data),
                 map: map.clone(),
-                heights: heights.clone(),
-                cover,
-                haze_end: style.haze_range.y,
-                shared: Arc::new(LayerData {
-                    size: data.size,
-                    grid: grid.clone(),
-                    inhabited,
-                    count,
-                    meshes: LayerMeshes::new(usable.each_ref().map(Option::as_ref)),
-                    margin: Vec2::new(side, up),
-                    max_distance: layer.max_distance,
-                    full_density_distance: layer.full_density_distance.max(0.01),
-                    min_density: layer.min_density.clamp(0.01, 1.0),
-                }),
+                surfaces: surfaces.clone(),
+            });
+            commands.entity(entity).with_children(|parent| {
+                for (tile, mesh) in tiles {
+                    let mut tile = parent.spawn((
+                        Generated,
+                        tile,
+                        Mesh3d(meshes.add(mesh)),
+                        MeshMaterial3d(ground.clone()),
+                    ));
+                    if !terrain.ground_casts_shadows {
+                        tile.insert(NotShadowCaster);
+                    }
+                }
+                if let Some(level) = data.water_level {
+                    parent.spawn((
+                        Generated,
+                        Mesh3d(meshes.add(water_mesh(&data, level))),
+                        MeshMaterial3d(ground.clone()),
+                        NotShadowCaster,
+                    ));
+                }
+            });
+            let assets = TerrainAssets {
+                built: terrain.clone(),
+                map,
+                surfaces,
+                heights: images.add(heights),
+                ground,
+                road_materials: Vec::new(),
+                road_parts: Vec::new(),
+                plants: Vec::new(),
+                grid: Arc::new(grid),
+                covers: Vec::new(),
             };
-            plants.push(commands.spawn((Generated, layer, ChildOf(entity))).id());
+            fresh = Some((data, assets));
+        } else if let (Some(data), Some(assets)) = (&mut data, &mut assets) {
+            if let Some((map, _)) = &roads {
+                data.roads.clone_from(map);
+            }
+            if new_layers.is_some() {
+                (data.far_tint, data.far_distance) = far_cover(&terrain);
+            }
+            let mut touched: Vec<Entity> = Vec::new();
+            for patch in &patches {
+                apply_patch(data, assets, patch);
+                touched.extend(children.into_iter().flatten().filter(|child| {
+                    tiles.get(**child).is_ok_and(|tile| tile.touches(patch.window.vertices))
+                }));
+            }
+            for tile in &touched {
+                if let Ok(mut tile) = tiles.get_mut(*tile) {
+                    tile.measure(data);
+                }
+            }
+            if !patches.is_empty() {
+                for plants in &assets.plants {
+                    if let Ok(mut layer) = layers.get_mut(*plants) {
+                        layer.grid = assets.grid.clone();
+                    }
+                }
+            }
+            for Patch { window, map, surfaces, heights, .. } in patches {
+                for (image, rect, pixels) in [
+                    (&assets.map, window.texels, map),
+                    (&assets.surfaces, window.texels, surfaces),
+                    (&assets.heights, window.vertices, heights),
+                ] {
+                    updates.0.push(MapUpdate { image: image.id(), rect, pixels, age: 0 });
+                }
+            }
+            assets.built = terrain.clone();
         }
 
-        commands
-            .entity(entity)
-            .insert((data, TerrainAssets { map, ground, roads, plants }))
-            .remove::<Building>();
+        let (data, assets) = match (&mut fresh, &data, &mut assets) {
+            (Some((data, assets)), ..) => (&*data, assets),
+            (None, Some(data), Some(assets)) => (&**data, &mut **assets),
+            _ => continue,
+        };
+        let uniform = StyleUniform::new(style, data);
+        if let Some((_, parts)) = roads {
+            for part in assets.road_parts.drain(..) {
+                commands.entity(part).despawn();
+            }
+            // One material for each kind of road.
+            let kinds = &mut assets.road_materials;
+            kinds.clear();
+            for RoadPart { road, mesh, stands } in parts {
+                let known = kinds.iter().find(|(kind, _)| *kind == road).map(|(_, m)| m.clone());
+                let material = known.unwrap_or_else(|| {
+                    let material = RoadMaterial { style: uniform.clone(), road: road.clone() };
+                    let material = road_materials.add(material);
+                    kinds.push((road, material.clone()));
+                    material
+                });
+                let mut part = commands.spawn((
+                    Generated,
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(material),
+                    ChildOf(entity),
+                ));
+                if !stands {
+                    part.insert(NotShadowCaster);
+                }
+                assets.road_parts.push(part.id());
+            }
+        }
+        if let Some((shapes, covers)) = new_layers {
+            if let Some(mut material) = ground_materials.get_mut(&assets.ground) {
+                material.style = uniform.clone();
+            }
+            for plants in assets.plants.drain(..) {
+                commands.entity(plants).despawn();
+            }
+            let old = std::mem::take(&mut assets.covers);
+            for (key, cover) in covers {
+                let kept = old.iter().find(|old| cover.is_none() && old.key == key);
+                assets.covers.push(kept.cloned().unwrap_or_else(|| {
+                    // A single texel for the layers that are everywhere.
+                    let (size, texels, inhabited) = match cover {
+                        Some(LayerCover { size, texels, inhabited }) => {
+                            (size, texels, Some(Arc::new(inhabited)))
+                        }
+                        None => (UVec2::ONE, vec![255], None),
+                    };
+                    let image = images.add(texture(size, texels, TextureFormat::R8Unorm));
+                    BuiltCover { key, image, inhabited }
+                }));
+            }
+            for (index, shapes) in shapes.into_iter().enumerate() {
+                let layer = plant_layer(entity, &terrain, index, shapes, data, assets);
+                if let Some(layer) = layer {
+                    let layer =
+                        PlantLayer { style: uniform.clone(), haze_end: style.haze_range.y, ..layer };
+                    let layer = commands.spawn((Generated, layer, ChildOf(entity)));
+                    assets.plants.push(layer.id());
+                }
+            }
+        }
+        if let Some(fresh) = fresh {
+            commands.entity(entity).insert(fresh);
+        }
     }
+}
+
+/// `None` if the mesh of the layer cannot be used.
+fn plant_layer(
+    entity: Entity,
+    terrain: &AnimeTerrain,
+    index: usize,
+    shapes: Shapes,
+    data: &TerrainData,
+    assets: &TerrainAssets,
+) -> Option<PlantLayer> {
+    let layer = &terrain.layers[index];
+    let mut usable = [const { None }; LEVELS];
+    for (to, shape) in usable.iter_mut().zip(shapes) {
+        match shape.transpose() {
+            Ok(shape) => *to = shape,
+            Err(reason) => error!("anime terrain {entity}, layer {index}: {reason}"),
+        }
+    }
+    let near = usable[0].as_ref()?;
+    let (grid, cover) = (&assets.grid, &assets.covers[index]);
+    let chunk_area = (data.size / grid.count.as_vec2()).element_product();
+    let count = ((layer.density * chunk_area).round() as u32).clamp(1, 1 << 16);
+    // Room for the widest, tallest, most bent plant.
+    let up = near.height * layer.height * (1.0 + layer.size_variation);
+    let side = near.radius * layer.width * (1.0 + layer.size_variation) * 2.5 + up * 1.5;
+    let seed = layer_seed(terrain, index);
+    Some(PlantLayer {
+        style: default(),
+        haze_end: 0.0,
+        uniform: LayerUniform::new(layer, count, grid.count, data.cells, seed, near),
+        map: assets.map.clone(),
+        surfaces: assets.surfaces.clone(),
+        heights: assets.heights.clone(),
+        cover: cover.image.clone(),
+        grid: grid.clone(),
+        inhabited: cover.inhabited.clone(),
+        shared: Arc::new(LayerData {
+            size: data.size,
+            count,
+            meshes: LayerMeshes::new(usable.each_ref().map(Option::as_ref)),
+            margin: Vec2::new(side, up),
+            max_distance: layer.max_distance,
+            full_density_distance: layer.full_density_distance.max(0.01),
+            min_density: layer.min_density.clamp(0.01, 1.0),
+        }),
+    })
+}
+
+/// Copies a part computed again into the terrain.
+fn apply_patch(data: &mut TerrainData, assets: &mut TerrainAssets, patch: &Patch) {
+    data.paste(&patch.data);
+    let grid = Arc::make_mut(&mut assets.grid);
+    let (count, cells) = (grid.count, data.cells);
+    let vertices = patch.window.vertices;
+    let from = (vertices.min * count / cells).saturating_sub(UVec2::ONE);
+    let to = (vertices.max * count / cells + 1).min(count - 1);
+    for z in from.y..=to.y {
+        for x in from.x..=to.x {
+            grid.heights[(z * count.x + x) as usize] = chunk_heights(data, UVec2::new(x, z), count);
+        }
+    }
+}
+
+/// Lowest and highest ground of a chunk of plants, widened to whole cells.
+fn chunk_heights(data: &TerrainData, chunk: UVec2, count: UVec2) -> Vec2 {
+    data.height_range(URect {
+        min: chunk * data.cells / count,
+        max: ((chunk + 1) * data.cells).map(|c| c + 1) / count + 1,
+    })
 }
 
 /// Re-bakes the painted part of the map.
@@ -266,7 +497,7 @@ pub(crate) fn apply_painting(
 ) {
     for (mut data, assets) in &mut terrains {
         let Some(rect) = data.bypass_change_detection().dirty.take() else { continue };
-        let pixels = data.bake(rect);
+        let (pixels, _) = data.bake(rect);
         updates.0.push(MapUpdate { image: assets.map.id(), rect, pixels, age: 0 });
     }
 }
@@ -282,7 +513,7 @@ pub(crate) fn apply_style(
         if let Some(mut material) = ground_materials.get_mut(&assets.ground) {
             material.style = uniform.clone();
         }
-        for road in &assets.roads {
+        for (_, road) in &assets.road_materials {
             if let Some(mut material) = road_materials.get_mut(road) {
                 material.style = uniform.clone();
             }
@@ -296,329 +527,128 @@ pub(crate) fn apply_style(
     }
 }
 
-fn failed_dependency(
-    terrain: &AnimeTerrain,
-    builtin: &BuiltinPlants,
-    server: &AssetServer,
-) -> Option<String> {
+fn failed_image(terrain: &AnimeTerrain, server: &AssetServer) -> Option<String> {
     let mut ids = Vec::new();
     if let HeightSource::Image { image, .. } = &terrain.height {
-        ids.push(image.id().untyped());
+        ids.push(image.id());
     }
     if let GrassSource::Image(image) = &terrain.grass {
-        ids.push(image.id().untyped());
+        ids.push(image.id());
     }
-    let plants = terrain.layers.iter().flat_map(|l| l.meshes().into_iter().flatten());
-    ids.extend(plants.map(|mesh| builtin.resolve(mesh).id().untyped()));
     ids.into_iter()
         .find(|id| server.get_load_state(*id).is_some_and(|state| state.is_failed()))
-        .map(|id| server.get_path(id).map_or("an asset".into(), |path| path.to_string()))
-}
-
-/// Bilinear read of the red channel. `uv` is in 0..1.
-fn sample_image(image: &Image, uv: Vec2) -> f32 {
-    let last = image.size().saturating_sub(UVec2::ONE);
-    let t = (uv * image.size_f32() - 0.5).clamp(Vec2::ZERO, last.as_vec2());
-    let a = t.as_uvec2();
-    let b = (a + 1).min(last);
-    let f = t - a.as_vec2();
-    // Data, not a colour: keep the stored value of sRGB images.
-    let srgb = image.texture_descriptor.format.is_srgb();
-    let read = |x, y| match image.get_color_at(x, y) {
-        Ok(color) if srgb => color.to_srgba().red,
-        Ok(color) => color.to_linear().red,
-        Err(_) => 0.0,
-    };
-    let top = read(a.x, a.y).lerp(read(b.x, a.y), f.x);
-    let bottom = read(a.x, b.y).lerp(read(b.x, b.y), f.x);
-    top.lerp(bottom, f.y)
-}
-
-fn layer_seed(terrain: &AnimeTerrain, index: usize) -> u32 {
-    terrain.seed.wrapping_add(1000 * (index as u32 + 1))
-}
-
-/// Runs jobs on threads of our own. The pools of Bevy run their jobs in order: the
-/// systems of the game would wait behind ours.
-fn in_parallel<T>(jobs: impl Iterator<Item = T> + Send, run: impl Fn(T) + Sync) {
-    let next = Mutex::new(jobs);
-    let work = || loop {
-        let Some(job) = next.lock().unwrap().next() else { break };
-        run(job);
-    };
-    if cfg!(target_family = "wasm") {
-        return work();
-    }
-    // Leaves some cores to the game.
-    let cores = thread::available_parallelism().map_or(1, |n| n.get());
-    thread::scope(|scope| {
-        for _ in 1..(cores * 2 / 3).max(1) {
-            scope.spawn(work);
-        }
-        work();
-    });
-}
-
-/// Fills a grid row by row, on several cores.
-fn par_grid<T: Clone + Default + Send>(size: UVec2, value: impl Fn(u32, u32) -> T + Sync) -> Vec<T> {
-    const ROWS: usize = 4;
-    let width = size.x as usize;
-    let mut grid = vec![T::default(); width * size.y as usize];
-    in_parallel(grid.chunks_mut(width * ROWS).enumerate(), |(job, rows)| {
-        for (i, cell) in rows.iter_mut().enumerate() {
-            *cell = value((i % width) as u32, (job * ROWS + i / width) as u32);
-        }
-    });
-    grid
-}
-
-/// Centre of a texel of a map stretched over the terrain.
-fn texel_center(x: u32, y: u32, resolution: UVec2, size: Vec2) -> Vec2 {
-    ((UVec2::new(x, y).as_vec2() + 0.5) / resolution.as_vec2() - 0.5) * size
+        .map(|id| server.get_path(id).map_or("an image".into(), |path| path.to_string()))
 }
 
 fn build(recipe: Recipe) -> Built {
-    let Recipe { terrain, height_image, grass_image, shapes } = recipe;
-    let data = terrain_data(&terrain, height_image.as_ref(), grass_image.as_ref());
+    let Recipe { terrain, changes, height_image, grass_image, shapes, covers, old_roads } = recipe;
+    let mut site = Site::new(&terrain, height_image.as_ref(), grass_image.as_ref());
+    let Changes { everything, mut areas, roads: mut roads_changed, layers } = changes;
 
-    const STRIP: usize = 32;
-    let (width, height) = (data.resolution.x, data.resolution.y);
-    let mut map = vec![0; width as usize * height as usize * 4];
-    in_parallel(map.chunks_mut(width as usize * 4 * STRIP).enumerate(), |(job, strip)| {
-        let y = (job * STRIP) as u32;
-        strip.copy_from_slice(&data.bake(URect::new(0, y, width, (y + STRIP as u32).min(height))));
+    if roads_changed {
+        site.lay_roads();
+        if !everything {
+            roads_changed = old_roads != site.roads;
+            RoadMap::changes(old_roads.as_deref(), site.roads.as_deref(), &mut areas);
+        }
+    } else {
+        site.roads = old_roads;
+    }
+
+    let complete = everything.then(|| complete(&site, &terrain));
+    let patches = merge(areas).into_iter().filter_map(|area| {
+        let window = site.window(area)?;
+        let data = site.build(window);
+        let (map, surfaces) = bake(&data, window.texels);
+        let heights = bytemuck::cast_slice(&data.heights.values).to_vec();
+        Some(Patch { data, window, map, surfaces, heights })
     });
+    let patches = patches.collect();
+    let roads = roads_changed.then(|| {
+        let parts = site.roads.as_ref().map_or(Vec::new(), |roads| road_parts(roads));
+        (site.roads.clone(), parts)
+    });
+    let layers = layers.then(|| {
+        let count = chunk_count(&site, &terrain);
+        let new_covers = terrain.layers.iter().enumerate().map(|(index, layer)| {
+            let seed = layer_seed(&terrain, index);
+            let key = CoverKey::new(layer, seed);
+            let known = !everything && covers.contains(&key);
+            let cover = if known { None } else { LayerCover::new(layer, site.size, count, seed) };
+            (key, cover)
+        });
+        (shapes, new_covers.collect())
+    });
+    Built { patches, complete, roads, layers, terrain }
+}
+
+fn chunk_count(site: &Site, terrain: &AnimeTerrain) -> UVec2 {
+    let count = (site.size / terrain.chunk_size.max(0.1)).round().as_uvec2();
+    count.clamp(UVec2::ONE, site.cells)
+}
+
+fn complete(site: &Site, terrain: &AnimeTerrain) -> Complete {
+    let everything = site.everything();
+    let data = site.build(everything);
+    let (map, surfaces) = bake(&data, everything.texels);
 
     let mut tiles: Vec<_> = GroundTile::all(&data).into_iter().map(|tile| (tile, None)).collect();
     in_parallel(tiles.iter_mut(), |(tile, mesh)| *mesh = Some(tile.coarse_mesh(&data)));
     let tiles = tiles.into_iter().filter_map(|(tile, mesh)| Some((tile, mesh?))).collect();
 
-    let roads = data.roads.as_ref().map_or(Vec::new(), |roads| road_parts(roads));
-
-    let count = (data.size / terrain.chunk_size.max(0.1)).round().as_uvec2();
-    let count = count.clamp(UVec2::ONE, data.cells);
-    let heights = par_grid(count, |x, z| {
-        let chunk = UVec2::new(x, z);
-        // Widened to whole cells.
-        data.height_range(URect {
-            min: chunk * data.cells / count,
-            max: ((chunk + 1) * data.cells).map(|c| c + 1) / count + 1,
-        })
+    let count = chunk_count(site, terrain);
+    let mut ranges = vec![Vec2::ZERO; (count.x * count.y) as usize];
+    in_parallel(ranges.chunks_mut(count.x as usize).zip(0..), |(row, z)| {
+        for (x, range) in (0..).zip(row) {
+            *range = chunk_heights(&data, UVec2::new(x, z), count);
+        }
     });
-
-    let layers = shapes
-        .into_iter()
-        .enumerate()
-        .map(|(index, shapes)| {
-            let layer = &terrain.layers[index];
-            let cover = (layer.coverage < 1.0).then(|| {
-                let patch = layer.patch_size.max(0.01);
-                let seed = layer_seed(&terrain, index);
-                let size = (data.size / (patch / 12.0)).ceil().clamp(Vec2::ONE, Vec2::splat(MAX_COVER));
-                let size = size.as_uvec2();
-                let texels = par_grid(size, |x, y| {
-                    let p = texel_center(x, y, size, data.size);
-                    (patches(p / patch, layer.coverage, seed) * 255.0).round() as u8
-                });
-                let inhabited = par_grid(count, |x, z| {
-                    let chunk = UVec2::new(x, z);
-                    let from = (chunk * size / count).saturating_sub(UVec2::ONE);
-                    let to = ((chunk + 1) * size / count + 1).min(size - 1);
-                    (from.y..=to.y)
-                        .any(|y| (from.x..=to.x).any(|x| texels[(y * size.x + x) as usize] > 60))
-                });
-                Cover { size, texels, inhabited }
-            });
-            (shapes, cover)
-        })
-        .collect();
-
-    let grid = PlantGrid { count, heights };
-    let map = texture(data.resolution, map, TextureFormat::Rgba8Unorm);
-    let heights = bytemuck::cast_slice(&data.heights).to_vec();
-    let heights = texture(data.cells + 1, heights, TextureFormat::R32Float);
-    Built { terrain, data, map, heights, tiles, roads, grid, layers }
+    let heights = bytemuck::cast_slice(&data.heights.values).to_vec();
+    Complete {
+        map: texture(data.resolution, map, TextureFormat::Rgba8Unorm),
+        surfaces: texture(data.resolution, surfaces, TextureFormat::Rgba8Unorm),
+        heights: texture(data.cells + 1, heights, TextureFormat::R32Float),
+        tiles,
+        grid: PlantGrid { count, heights: ranges },
+        data,
+    }
 }
 
-fn terrain_data(
-    terrain: &AnimeTerrain,
-    height_image: Option<&Image>,
-    grass_image: Option<&Image>,
-) -> TerrainData {
-    let size = terrain.size.max(Vec2::splat(0.1));
-    let seed = terrain.seed;
-    let cells = (size / terrain.cell_size.max(0.01)).ceil();
-    let cells = cells.clamp(Vec2::ONE, Vec2::splat(MAX_CELLS)).as_uvec2();
-    let texel = terrain.map_texel.max(0.01).max(size.max_element() / MAX_MAP);
-    let resolution = (size / texel).round().as_uvec2().max(UVec2::splat(2));
-
-    let height = |p: Vec2| match &terrain.height {
-        HeightSource::Flat => 0.0,
-        HeightSource::Hills { amplitude, wavelength } => {
-            fbm(p / wavelength.max(0.01), 4, seed) * amplitude
-        }
-        HeightSource::Battlefield {
-            amplitude,
-            wavelength,
-            crater_radius,
-            trench_depth,
-            trench_spacing,
-        } => {
-            let hills = fbm(p / wavelength.max(0.01), 3, seed) * amplitude;
-            let distance = if *trench_depth > 0.0 {
-                contour_distance(p + zigzag(p), *trench_spacing, seed ^ 0x7E7C)
-            } else {
-                f32::INFINITY
-            };
-            // Trenches were dug through the shell holes, and have a parapet.
-            let holes = craters(p, *crater_radius, seed) * smoothstep(0.8, 3.0, distance);
-            let parapet = 0.3 * trench_depth * (-((distance - 1.9) / 0.6).powi(2)).exp();
-            let floor = trench_depth * (1.0 - smoothstep(0.6, 1.25, distance));
-            hills + holes + parapet - floor
-        }
-        HeightSource::Image { amplitude, .. } => {
-            height_image.map_or(0.0, |image| sample_image(image, p / size + 0.5)) * amplitude
-        }
-        HeightSource::Function(f) => f(p),
-    };
-    let roads = RoadMap::new(&terrain.roads, size, terrain.water_level, height);
-    let quad = (size / cells.as_vec2()).max_element();
-    let height = |p: Vec2| {
-        let natural = height(p);
-        roads.as_ref().map_or(natural, |roads| roads.shape(p, natural, quad))
-    };
-    // The layer, if any, that hides the ground.
-    let surface = terrain.layers.iter().find(|layer| {
-        layer.shading == Shading::Relief
-            && layer.coverage >= 1.0
-            && layer.habitat != Habitat::BareGround
+/// [`TerrainData::bake`], on several cores.
+fn bake(data: &TerrainData, rect: URect) -> (Vec<u8>, Vec<u8>) {
+    const STRIP: usize = 32;
+    let row = rect.width() as usize * 4;
+    let mut map = vec![0; row * rect.height() as usize];
+    let mut surfaces = map.clone();
+    let strips = map.chunks_mut(row * STRIP).zip(surfaces.chunks_mut(row * STRIP)).enumerate();
+    in_parallel(strips, |(job, (map, surfaces))| {
+        let y = rect.min.y + (job * STRIP) as u32;
+        let strip = URect::new(rect.min.x, y, rect.max.x, (y + STRIP as u32).min(rect.max.y));
+        let (a, b) = data.bake(strip);
+        map.copy_from_slice(&a);
+        surfaces.copy_from_slice(&b);
     });
-    let far_tint = surface.map_or(Vec4::ZERO, |layer| {
-        let mean = layer.tints.map(linear).into_iter().sum::<Vec4>() / layer.tints.len() as f32;
-        mean.truncate().extend(0.97)
-    });
+    (map, surfaces)
+}
 
-    let mut data = TerrainData {
-        size,
-        cells,
-        heights: par_grid(cells + 1, |x, z| {
-            height((UVec2::new(x, z).as_vec2() / cells.as_vec2() - 0.5) * size)
-        }),
-        resolution,
-        mask: Vec::new(),
-        seed,
-        relief_size: terrain.relief_size.max(0.01),
-        relief_height: terrain.relief_height,
-        color_patch_size: terrain.color_patch_size.max(0.01),
-        bare_relief: terrain.bare_relief.clamp(0.0, 1.0),
-        water_level: terrain.water_level,
-        far_tint,
-        far_distance: surface.map_or(1.0, |layer| layer.max_distance.max(0.01)),
-        roads: roads.clone(),
-        paved: Vec::new(),
-        dirty: None,
-    };
-    if let Some(roads) = &roads {
-        data.paved = par_grid(resolution, |x, y| {
-            roads.distance(texel_center(x, y, resolution, size)) < 0.15
+/// Joins the rectangles that overlap enough for it to save some work.
+fn merge(mut areas: Vec<Rect>) -> Vec<Rect> {
+    let size = |r: Rect| r.width() * r.height();
+    let mut i = 0;
+    while i < areas.len() {
+        let joined = (i + 1..areas.len()).find(|j| {
+            size(areas[i].union(areas[*j])) <= (size(areas[i]) + size(areas[*j])) * 1.05
         });
-    }
-
-    let grass = |p: Vec2| match &terrain.grass {
-        GrassSource::Everywhere => 1.0,
-        GrassSource::Paths { width, spacing } => {
-            let distance = contour_distance(p, *spacing, seed ^ 0x5EED);
-            smoothstep(width * 0.35, width * 0.75, distance)
-        }
-        GrassSource::Patches { coverage, size } => {
-            patches(p / size.max(0.01), *coverage, seed ^ 0x9A55)
-        }
-        GrassSource::Image(_) => {
-            grass_image.map_or(1.0, |image| sample_image(image, p / size + 0.5))
-        }
-        GrassSource::Function(f) => f(p).clamp(0.0, 1.0),
-    };
-    let steepest = terrain.max_grass_slope.cos();
-    data.mask = par_grid(resolution, |x, y| {
-        let p = texel_center(x, y, resolution, size);
-        if data.is_water(p) {
-            return 0;
-        }
-        let gentle = smoothstep(steepest - 0.06, steepest + 0.06, data.bed_normal_at(p).y);
-        let island = roads.as_ref().and_then(|roads| roads.island_at(p));
-        if let Some(border) = island {
-            return (smoothstep(0.1, 0.5, border) * 255.0).round() as u8;
-        }
-        let border = roads.as_ref().map_or(1.0, |roads| smoothstep(0.1, 0.5, roads.distance(p)));
-        (grass(p) * gentle * border * 255.0).round() as u8
-    });
-    data
-}
-
-/// Distance in metres to a winding line: a contour of the noise. Dividing by the
-/// slope turns noise into metres, hence an even width.
-fn contour_distance(p: Vec2, spacing: f32, seed: u32) -> f32 {
-    let spacing = spacing.max(0.01);
-    let at = |q: Vec2| noise(q / spacing, seed);
-    let (n, e) = (at(p), spacing * 0.02);
-    let gradient = Vec2::new(at(p + Vec2::X * e) - n, at(p + Vec2::Y * e) - n) / e;
-    n.abs() / gradient.length().max(0.15 / spacing)
-}
-
-/// 1 inside patches covering about `coverage` of the plane, 0 outside.
-fn patches(p: Vec2, coverage: f32, seed: u32) -> f32 {
-    if coverage >= 1.0 {
-        return 1.0;
-    }
-    if coverage <= 0.0 {
-        return 0.0;
-    }
-    // Noise gathers around 0.5: stretch it so `coverage` is about a fraction.
-    let n = fbm(p, 2, seed) * 0.5 + 0.5;
-    let edge = 1.0 - coverage;
-    smoothstep(edge - 0.05, edge + 0.05, smoothstep(0.15, 0.85, n))
-}
-
-/// Breaks trenches into short angled bays.
-fn zigzag(p: Vec2) -> Vec2 {
-    let wave = |x: f32| ((x / 9.0).rem_euclid(1.0) * 2.0 - 1.0).abs() * 2.4 - 1.2;
-    Vec2::new(wave(p.y), wave(p.x))
-}
-
-/// Shell holes of two sizes: a bowl with a raised, uneven rim.
-fn craters(p: Vec2, radius: f32, seed: u32) -> f32 {
-    let mut height = 0.0;
-    for (scale, chance, salt) in [(1.0, 0.75, 0xC4A7), (0.4, 0.7, 0xB0B0)] {
-        let largest = radius.max(0.01) * scale;
-        // Cells wide enough for a hole and its rim to stay within the neighbours.
-        let cell = largest * 2.4;
-        let home = (p / cell).floor().as_ivec2();
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                let c = home + IVec2::new(dx, dy);
-                let value = |channel: i32| random(c.x, c.y, hash(channel, 0, seed ^ salt));
-                if value(0) > chance {
-                    continue;
-                }
-                let center = (c.as_vec2() + Vec2::new(value(1), value(2))) * cell;
-                let r = largest * (0.45 + 0.55 * value(3));
-                let wobble = 1.0 + 0.16 * noise(p / r * 1.3, seed ^ salt);
-                let d = p.distance(center) / r * wobble;
-                let bowl = if d < 1.0 { d * d - 1.0 } else { 0.0 };
-                let rim = 0.32 * (-((d - 1.05) / 0.22).powi(2)).exp();
-                height += (bowl + rim) * r * 0.48;
-            }
+        if let Some(j) = joined {
+            let other = areas.swap_remove(j);
+            areas[i] = areas[i].union(other);
+            // It may now reach others.
+            i = 0;
+        } else {
+            i += 1;
         }
     }
-    height
-}
-
-/// Clouds cut into soft terraces: distinct lumps read as brush strokes, where
-/// plain noise would only give a blur.
-pub(crate) fn relief(p: Vec2, seed: u32) -> f32 {
-    const STEPS: f32 = 3.0;
-    let n = (fbm(p, 3, seed ^ 0xD15C) * 0.5 + 0.5) * STEPS;
-    (n.floor() + smoothstep(0.2, 0.8, n - n.floor())) / STEPS
+    areas
 }
 
 fn texture(size: UVec2, texels: Vec<u8>, format: TextureFormat) -> Image {
@@ -635,4 +665,36 @@ fn texture(size: UVec2, texels: Vec<u8>, format: TextureFormat) -> Image {
         ..ImageSamplerDescriptor::linear()
     });
     image
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Landform, LandformKind};
+
+    #[test]
+    fn only_what_changed_is_built() {
+        let old = AnimeTerrain::default();
+        let nothing = Changes::between(&old, &old.clone());
+        assert!(!nothing.everything && nothing.areas.is_empty() && !nothing.roads && !nothing.layers);
+
+        let mut new = old.clone();
+        new.landforms.push(Landform::new(LandformKind::Hill, Vec2::ZERO));
+        let hill = Changes::between(&old, &new);
+        assert!(!hill.everything && hill.areas == [new.landforms[0].area()] && !hill.layers);
+        // Moved: both places.
+        let mut moved = new.clone();
+        moved.landforms[0].center.x += 30.0;
+        assert_eq!(Changes::between(&new, &moved).areas.len(), 2);
+
+        new.layers[0].density = 3.0;
+        assert!(Changes::between(&old, &new).layers);
+        assert!(Changes::between(&old, &AnimeTerrain { seed: 5, ..old.clone() }).everything);
+    }
+
+    #[test]
+    fn areas_merge_only_when_close() {
+        let square = |x: f32| Rect::from_center_size(Vec2::new(x, 0.0), Vec2::splat(10.0));
+        assert_eq!(merge(vec![square(0.0), square(500.0), square(2.0), square(4.0)]).len(), 2);
+    }
 }

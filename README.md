@@ -19,18 +19,69 @@ cargo run --example demo
 | 4 | mer de coquelicots |
 | 5 | champ de bataille 14-18 |
 | 6 | routes modernes |
+| 7, 8, 9 | montagnes, îles, hiver |
 | R | nouveau terrain |
 | G | taille de la carte : 100 m, 1 km, 3 km |
+
+## Éditeur de cartes
+
+![éditeur](docs/editor.png)
+
+```
+cargo run -p terrain_editor -- chemin/vers/mon_jeu/assets
+```
+
+Le dossier `assets` de votre jeu est facultatif (sinon, celui du dossier courant). Une carte
+`.terrain` peut être ajoutée pour l'ouvrir directement.
+
+| Outil | Geste |
+|---|---|
+| 1 Sélection | cliquer, glisser pour déplacer, Suppr, Ctrl+D pour dupliquer, F pour cadrer |
+| 2 Sculpter | glisser ; Maj inverse, Ctrl lisse |
+| 3 Reliefs | glisser depuis le centre : colline, montagne, plateau, cuvette |
+| 4 Sol | peindre herbe, terre, roche, neige ou sable ; Maj rend le sol au relief |
+| 5 Routes | un clic par point, double-clic ou Entrée pour finir |
+| 6 Plantes | glisser pour planter, Maj pour arracher |
+| 7 Objets | cliquer pour poser, glisser pour orienter |
+
+Caméra : clic droit pour tourner, clic milieu pour déplacer, molette pour zoomer, ZQSD ou
+flèches. Annuler : Ctrl+Z. Rétablir : Ctrl+Y.
+
+**Rien n'est figé.** Une carte est une recette, appliquée toujours dans le même ordre :
+relief de base, reliefs posés, falaises, sculpture, routes, sol, plantes, objets. Déplacez
+une route : l'ancien terrain se referme, le nouveau se creuse, et vos retouches restent.
+Seules les zones touchées sont recalculées.
+
+Dans le jeu, une ligne suffit :
+
+```rust
+commands.spawn(TerrainScene(asset_server.load("cartes/vallee.terrain")));
+```
+
+### Ajouter vos modèles
+
+Copiez un `.glb` n'importe où dans `assets` (ou bouton « Importer… »). Il apparaît aussitôt :
+
+* dans **Objets**, pour le poser à la main (maison, clôture) ;
+* dans **Plantes > Ajouter**, pour en semer des milliers (fougère, buisson).
+
+Pour une plante, chaque matériau garde sa couleur, sauf ceux nommés `grass`, `center` et
+`tint`, qui prennent les couleurs réglables de la plante. Racine à l'origine, très peu de
+triangles. `blender/generate_samples.py` crée les exemples de `assets`.
 
 ## Ambiances prêtes à l'emploi
 
 | | |
 |---|---|
 | ![coquelicots](docs/poppies.png) | ![champ de bataille](docs/battlefield.png) |
+| ![montagnes](docs/mountains.png) | ![îles](docs/islands.png) |
 
 ```rust
 commands.spawn((AnimeTerrain::poppy_field(), AnimeTerrainStyle::poppies()));
 commands.spawn((AnimeTerrain::battlefield(), AnimeTerrainStyle::battlefield()));
+commands.spawn((AnimeTerrain::mountains(), AnimeTerrainStyle::alpine()));
+commands.spawn((AnimeTerrain::islands(), AnimeTerrainStyle::coast()));
+commands.spawn((AnimeTerrain::winter(), AnimeTerrainStyle::winter()));
 ```
 
 Pour le ciel, donnez à `ClearColor` la couleur `haze` du style.
@@ -62,12 +113,18 @@ fn setup(mut commands: Commands) {
 }
 ```
 
-* **Relief** (`HeightSource`) : `Flat`, `Hills`, `Battlefield` (cratères et
-  tranchées), `Image` (heightmap), `Function`. `water_level` inonde les creux.
-* **Herbe** (`GrassSource`) : `Everywhere`, `Paths`, `Patches`, `Image` (masque),
-  `Function`.
+* **Relief** (`HeightSource`) : `Flat`, `Hills`, `Mountains`, `Islands`, `Battlefield`
+  (cratères et tranchées), `Image` (heightmap), `Function`. `landforms` y pose des montagnes
+  ou des plateaux, `cliffs` taille des falaises, `sculpt` garde les retouches à la main.
+* **Eau** : `water_level` inonde les creux ; `sea` en fait une mer, avec vagues et écume.
+* **Sol** (`surfaces`) : roche au-delà d'une pente, neige au-dessus d'une altitude, sable au
+  bord de l'eau. `paint` garde ce qui est peint à la main.
+* **Herbe** (`GrassSource`) : `Everywhere`, `Paths`, `Patches`, `Nowhere`, `Image`
+  (masque), `Function`.
 * **Plantes** (`layers`) : une liste de `ScatterLayer`, avec vos propres maillages
-  via `PlantMesh::Custom`. `habitat` choisit herbe ou sol nu, `shading` l'éclairage.
+  via `PlantMesh::File` (un `.glb`) ou `PlantMesh::Custom`. `habitat` choisit le sol,
+  `shading` l'éclairage.
+* **Objets** (`props`) : des scènes `.glb` posées sur le sol, qu'elles suivent.
 * **Style** (`AnimeTerrainStyle`) : couleurs, ombres, vent, brume. Modifiable à tout
   moment, sans reconstruction.
 
@@ -80,7 +137,10 @@ let hit = data.raycast(ray, 200.0);             // viser le sol
 data.paint(position.xz(), 2.0, -1.0);           // creuser un chemin en jeu
 ```
 
-Modifier `AnimeTerrain` reconstruit tout et efface ce qui a été peint.
+Modifier `AnimeTerrain` ne recalcule que ce qui change. Ce qui est peint avec `data.paint`
+est perdu dans les zones recalculées ; `paint` et `sculpt` de la recette, jamais.
+`Image`, `Function` et `PlantMesh::Custom` n'existent que dans le code : une carte qui s'en
+sert ne peut pas être enregistrée.
 
 ## Routes
 

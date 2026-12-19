@@ -143,6 +143,7 @@ fn init_pipeline(
                 uniform_buffer::<FieldUniform>(false),
                 float(true),
                 sampler(SamplerBindingType::Filtering),
+                float(true),
                 float(false),
                 float(true),
                 storage_buffer_read_only_sized(false, None),
@@ -380,7 +381,7 @@ fn prepare_plants(
             // Nothing can be told apart beyond the haze.
             let range = data.max_distance.min(layer.haze_end);
             to.jobs.clear();
-            let capacity = data.plan(eye, &planes, range, to.jobs.values_mut());
+            let capacity = layer.plan(eye, &planes, range, to.jobs.values_mut());
 
             let mut total = 0;
             let (mut starts, mut bunches) = ([0; LEVELS], [1; LEVELS]);
@@ -398,8 +399,9 @@ fn prepare_plants(
             to.args.extend([0; LEVELS]);
 
             let textures =
-                [&layer.map, &layer.heights, &layer.cover].map(|handle| images.get(handle));
-            if let ([Some(map), Some(heights), Some(cover)], 1..) = (textures, total) {
+                [&layer.map, &layer.surfaces, &layer.heights, &layer.cover].map(|h| images.get(h));
+            if let ([Some(map), Some(surfaces), Some(heights), Some(cover)], 1..) = (textures, total)
+            {
                 meshes.entry(*entity).or_insert_with(|| {
                     let upload = |label, contents, usage| {
                         let label = Some(label);
@@ -455,6 +457,7 @@ fn prepare_plants(
                                 field.clone(),
                                 &map.texture_view,
                                 &map.sampler,
+                                &surfaces.texture_view,
                                 &heights.texture_view,
                                 &cover.texture_view,
                                 jobs,

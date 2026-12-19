@@ -19,6 +19,8 @@ struct Varyings {
     @location(3) @interpolate(flat) traits: vec3<f32>,
     // height along the plant, petal mask
     @location(4) blade: vec2<f32>,
+    // colour of its own, if w is 1
+    @location(5) @interpolate(flat) own: vec4<f32>,
 }
 
 @vertex
@@ -50,9 +52,12 @@ fn vertex(
     let wave = look.w;
     let phase = plant.luck * 6.283 + root.x * 1.7;
     let flutter = sin(globals.time * 6.0 + phase) * field.style.wind_detail.y;
-    let bend = (wave * field.style.wind.z + flutter) * field.layer.misc.y * local.y * local.y;
-    offset.x += field.style.wind.x * bend * plant.height;
-    offset.z += field.style.wind.y * bend * plant.height;
+    // Trees are modelled at their real size, the others about one metre tall.
+    let tall = max(field.layer.habitat.w, 1.0);
+    let up = local.y / tall;
+    let bend = (wave * field.style.wind.z + flutter) * field.layer.misc.y * up * up;
+    offset.x += field.style.wind.x * bend * plant.height * tall;
+    offset.z += field.style.wind.y * bend * plant.height * tall;
     offset.y *= 1.0 - 0.35 * bend * bend;
 
     out.world_position = root + offset;
@@ -61,6 +66,13 @@ fn vertex(
     out.normal = (field.world_from_local * vec4<f32>(decode_normal(vec4<f32>(0.0, look.xyz)), 0.0)).xyz;
     out.traits = vec3<f32>(plant.luck, look.x, wave);
     out.blade = vec2<f32>(local.y, local.w);
+    if (local.w < 0.0) {
+        // See `packed` in plants.rs.
+        let code = u32(-local.w) - 1u;
+        let srgb = vec3<f32>(vec3<u32>(code >> 16u, (code >> 8u) & 255u, code & 255u)) / 255.0;
+        out.own = vec4<f32>(pow(srgb, vec3<f32>(2.2)), 1.0);
+        out.blade.y = 1.0;
+    }
     return out;
 }
 
@@ -82,6 +94,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     if (in.blade.y > 0.25) {
         let tint = layer.tints[min(u32(fract(random * 7.31) * 3.0), 2u)].rgb;
         var petal = select(layer.center.rgb, tint, in.blade.y > 0.75);
+        petal = mix(petal, in.own.rgb, in.own.a);
         var lit = smoothstep(0.25, 0.75, light.shadow);
         // The same cel edge as the grass below, so a sea of flowers has waves too.
         let soft = max(style.cel.z, 0.001);

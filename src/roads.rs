@@ -3,11 +3,12 @@
 use std::{collections::HashSet, f32::consts::TAU, sync::Arc};
 
 use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::data::smoothstep;
 
 /// Line between the two directions of traffic.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CenterLine {
     None,
     #[default]
@@ -17,7 +18,8 @@ pub enum CenterLine {
 }
 
 /// Cross-section and equipment of a road. All sizes are in metres.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RoadProfile {
     /// Both directions together. With an odd number, there is no centre line.
     pub lanes: u32,
@@ -104,7 +106,7 @@ impl RoadProfile {
 }
 
 /// What runs along the asphalt: a sidewalk or a gravel shoulder.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Side {
     pub width: f32,
     /// Above the asphalt.
@@ -132,10 +134,10 @@ pub struct RoadEnd {
 }
 
 /// An arm of a node.
-#[derive(Clone, Copy, Debug)]
-struct Joint {
-    node: usize,
-    arm: usize,
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Joint {
+    pub node: usize,
+    pub arm: usize,
 }
 
 impl RoadEnd {
@@ -159,7 +161,7 @@ impl RoadEnd {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum NodeKind {
     /// Two roads end to end.
     Splice,
@@ -169,23 +171,23 @@ pub(crate) enum NodeKind {
     Circle { radius: f32 },
 }
 
-#[derive(Clone, Debug)]
-struct Node {
-    kind: NodeKind,
-    center: Vec2,
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Node {
+    pub kind: NodeKind,
+    pub center: Vec2,
     /// From the centre to where the roads start.
-    reach: f32,
-    /// Away from the centre. The first one is the road that created the node.
-    arms: Vec<Vec2>,
+    pub reach: f32,
+    /// Away from the centre.
+    pub arms: Vec<Vec2>,
 }
 
-#[derive(Clone, Debug)]
-struct Route {
-    profile: RoadProfile,
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Route {
+    pub profile: RoadProfile,
     /// Positions and directions, about one metre apart.
-    points: Vec<(Vec2, Vec2)>,
-    start: Option<Joint>,
-    end: Option<Joint>,
+    pub points: Vec<(Vec2, Vec2)>,
+    pub start: Option<Joint>,
+    pub end: Option<Joint>,
 }
 
 /// The roads of a terrain, drawn piece after piece:
@@ -205,10 +207,11 @@ struct Route {
 /// ```
 ///
 /// Exits that no road leaves from are closed. Roads must only cross at junctions.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RoadNetwork {
-    routes: Vec<Route>,
-    nodes: Vec<Node>,
+    pub(crate) routes: Vec<Route>,
+    pub(crate) nodes: Vec<Node>,
     /// Signs and stop lines go to the other side.
     pub drive_on_left: bool,
     /// No signs at the junctions.
@@ -227,6 +230,18 @@ pub struct RoadPen<'a> {
 impl RoadNetwork {
     pub fn is_empty(&self) -> bool {
         self.routes.is_empty()
+    }
+
+    /// Adds the roads of another network.
+    pub(crate) fn append(&mut self, other: Self) {
+        let first = self.nodes.len();
+        let shifted = |joint: Option<Joint>| joint.map(|j| Joint { node: j.node + first, ..j });
+        self.nodes.extend(other.nodes);
+        self.routes.extend(other.routes.into_iter().map(|route| Route {
+            start: shifted(route.start),
+            end: shifted(route.end),
+            ..route
+        }));
     }
 
     /// Starts a road.
@@ -260,7 +275,7 @@ fn turned(d: Vec2, degrees: f32) -> Vec2 {
 
 /// A cubic curve, as points about `step` metres apart with their directions. The first
 /// point is left out.
-fn bezier(a: Vec2, b: Vec2, c: Vec2, d: Vec2, step: f32) -> Vec<(Vec2, Vec2)> {
+pub(crate) fn bezier(a: Vec2, b: Vec2, c: Vec2, d: Vec2, step: f32) -> Vec<(Vec2, Vec2)> {
     let steps = ((a.distance(b) + b.distance(c) + c.distance(d)) / step).ceil().max(2.0) as u32;
     (1..=steps)
         .map(|i| {
@@ -274,12 +289,12 @@ fn bezier(a: Vec2, b: Vec2, c: Vec2, d: Vec2, step: f32) -> Vec<(Vec2, Vec2)> {
 }
 
 /// Distance from the centre at which the corners of a circle of `radius` meet a road.
-fn circle_reach(radius: f32, half: f32, corner: f32) -> f32 {
+pub(crate) fn circle_reach(radius: f32, half: f32, corner: f32) -> f32 {
     ((radius + corner).powi(2) - (half + corner).powi(2)).max(0.0).sqrt()
 }
 
 /// Corner radius of the entries of a roundabout: wider than the ones of a crossroads.
-fn entry_radius(profile: &RoadProfile) -> f32 {
+pub(crate) fn entry_radius(profile: &RoadProfile) -> f32 {
     profile.corner_radius.max(9.0)
 }
 
@@ -439,7 +454,7 @@ pub(crate) enum Mark {
     Priority = 3,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Knot {
     pub p: Vec2,
     pub direction: Vec2,
@@ -449,7 +464,7 @@ pub(crate) struct Knot {
 }
 
 /// A road, at its final height.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Track {
     pub profile: RoadProfile,
     pub knots: Vec<Knot>,
@@ -457,7 +472,7 @@ pub(crate) struct Track {
 }
 
 /// Outer edge of the asphalt of a place.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct EdgePoint {
     pub p: Vec2,
     pub inward: Vec2,
@@ -466,14 +481,14 @@ pub(crate) struct EdgePoint {
     pub line: f32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Arm {
     pub direction: Vec2,
     pub profile: RoadProfile,
 }
 
 /// Where roads meet, level at its final height.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Place {
     pub kind: NodeKind,
     pub center: Vec2,
@@ -499,7 +514,7 @@ const BUCKET: f32 = 8.0;
 const PLACE: u32 = 1 << 31;
 
 /// The roads once fitted to the terrain, with a grid to find them quickly.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct RoadMap {
     pub tracks: Vec<Track>,
     pub places: Vec<Place>,
@@ -619,6 +634,54 @@ impl RoadMap {
         (self.grid, self.buckets, self.pieces) = (grid, buckets, pieces);
     }
 
+    /// Rectangles outside of which two sets of roads shape the ground in the same way.
+    pub(crate) fn changes(old: Option<&Self>, new: Option<&Self>, areas: &mut Vec<Rect>) {
+        type Key = ([u32; 6], [u32; 4]);
+        let key = |track: &Track, i: usize| -> Key {
+            let (a, b) = (&track.knots[i], &track.knots[i + 1]);
+            let (half, side) = (track.profile.half_width(), track.profile.side());
+            // A road ends square, hence another shape around its ends.
+            let tips = u32::from(i == 0) + 2 * u32::from(i + 2 == track.knots.len());
+            (
+                [a.p.x, a.p.y, a.height, b.p.x, b.p.y, b.height].map(f32::to_bits),
+                [half.to_bits(), side.width.to_bits(), side.height.to_bits(), tips],
+            )
+        };
+        let pieces = |map: Option<&Self>| -> HashSet<Key> {
+            let tracks = map.into_iter().flat_map(|map| &map.tracks);
+            tracks.flat_map(|track| (0..track.knots.len() - 1).map(|i| key(track, i))).collect()
+        };
+        for (map, other) in [(old, new), (new, old)] {
+            let Some(map) = map else { continue };
+            let known = pieces(other);
+            for track in &map.tracks {
+                let wide = track.profile.half_width() + track.profile.side().width + REACH;
+                let mut area: Option<Rect> = None;
+                for i in 0..track.knots.len() - 1 {
+                    if known.contains(&key(track, i)) {
+                        areas.extend(area.take());
+                        continue;
+                    }
+                    let piece =
+                        Rect::from_corners(track.knots[i].p, track.knots[i + 1].p).inflate(wide);
+                    let joined = area.map_or(piece, |area| area.union(piece));
+                    area = Some(joined);
+                    // Long diagonals would cover too much ground in one piece.
+                    if joined.size().max_element() > wide * 2.0 + 40.0 {
+                        areas.extend(area.take());
+                    }
+                }
+                areas.extend(area);
+            }
+            for place in &map.places {
+                if !other.is_some_and(|other| other.places.contains(place)) {
+                    let reach = Vec2::splat(place.reach + 4.0 + REACH);
+                    areas.push(Rect::from_center_half_size(place.center, reach));
+                }
+            }
+        }
+    }
+
     fn cell(&self, p: Vec2) -> UVec2 {
         ((p + self.size * 0.5) / BUCKET).max(Vec2::ZERO).as_uvec2().min(self.grid - 1)
     }
@@ -736,7 +799,7 @@ impl RoadMap {
     }
 
     /// Where roads cross outside of the junctions, once for each pair of roads.
-    fn crossings(&self) -> Vec<Vec2> {
+    pub(crate) fn crossings(&self) -> Vec<Vec2> {
         let mut crossings = Vec::new();
         let ends = |id: u32| {
             let (t, i) = self.pieces[id as usize];

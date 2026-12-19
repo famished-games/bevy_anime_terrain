@@ -14,6 +14,7 @@ import math
 import random
 from pathlib import Path
 
+import bmesh
 import bpy
 from mathutils import Matrix, Vector
 
@@ -201,6 +202,80 @@ def barbed_wire():
     return make_object("barbed_wire", verts, faces, tints)
 
 
+def skirt(verts, faces, center, low, high, radius, points, rng, droop=0.0):
+    """A jagged cone, as the branches of a conifer. Returns the points of its border."""
+    top = len(verts)
+    verts.append((center[0], center[1], high))
+    turn = rng.uniform(0, math.tau)
+    for i in range(points * 2):
+        a = turn + i * math.tau / (points * 2)
+        r = radius * (1.0 if i % 2 else 0.74) * rng.uniform(0.92, 1.08)
+        z = low + (0.0 if i % 2 else droop)
+        verts.append((center[0] + math.cos(a) * r, center[1] + math.sin(a) * r, z))
+    ring = list(range(top + 1, top + 1 + points * 2))
+    for a, b in zip(ring, ring[1:] + ring[:1]):
+        faces.append((top, a, b))
+    return ring
+
+
+PINE = ((1.0, 3.4, 1.75), (2.4, 4.8, 1.4), (3.8, 6.0, 1.02), (5.1, 7.1, 0.62))
+
+
+def pine(name="pine", tiers=PINE, points=6, snow=False):
+    """A trunk and stacked skirts of branches, 7 m tall. In metres."""
+    rng = random.Random(21)
+    verts, faces = [], []
+    tube(verts, faces, [(0, 0, -0.5), (0, 0, 1.9)], [0.2, 0.15], 5 if points > 4 else 3)
+    tints = [0.5] * len(faces)
+    for low, high, radius in tiers:
+        skirt(verts, faces, (0, 0), low, high, radius, points, rng, 0.32)
+        tints += [0.5 if snow else 1.0] * (len(faces) - len(tints))
+        if snow:
+            # A cap lying just above the branches.
+            rise = (high - low) * 0.34
+            skirt(verts, faces, (0, 0), low + rise, high + 0.08, radius * 0.74, points, rng, 0.2)
+            tints += [1.0] * (len(faces) - len(tints))
+    return make_object(name, verts, faces, tints)
+
+
+def lump(verts, faces, center, radius, rng, rough, subdivisions=2, flat=1.0):
+    """A deformed ball."""
+    ball = bmesh.new()
+    bmesh.ops.create_icosphere(ball, subdivisions=subdivisions, radius=1.0)
+    start = len(verts)
+    for v in ball.verts:
+        r = radius * rng.uniform(1.0 - rough, 1.0 + rough)
+        verts.append((center[0] + v.co.x * r, center[1] + v.co.y * r, center[2] + v.co.z * r * flat))
+    ball.verts.index_update()
+    faces.extend(tuple(start + v.index for v in face.verts) for face in ball.faces)
+    ball.free()
+
+
+CROWN = (((0.0, 0.0, 4.3), 1.75), ((1.15, 0.35, 3.5), 1.15), ((-0.95, 0.75, 3.45), 1.2),
+         ((-0.2, -1.15, 3.6), 1.15))
+
+
+def tree(name="tree", crown=CROWN, subdivisions=2):
+    """A leafy tree, 6 m tall. In metres."""
+    rng = random.Random(8)
+    verts, faces = [], []
+    tube(verts, faces, [(0, 0, -0.5), (0.05, 0, 1.2), (0.0, 0.05, 3.2)], [0.3, 0.2, 0.14],
+         6 if subdivisions > 1 else 3)
+    tints = [0.5] * len(faces)
+    for center, radius in crown:
+        lump(verts, faces, center, radius, rng, 0.1, subdivisions, 0.88)
+    tints += [1.0] * (len(faces) - len(tints))
+    return make_object(name, verts, faces, tints)
+
+
+def rock():
+    """A boulder, 1 m wide, sunk into the ground."""
+    rng = random.Random(5)
+    verts, faces = [], []
+    lump(verts, faces, (0, 0, 0.18), 0.52, rng, 0.2, 2, 0.78)
+    return make_object("rock", verts, faces, [1.0] * len(faces))
+
+
 # Cheap versions, drawn beyond a few tens of metres. Same silhouette and colours.
 
 def grass_far():
@@ -292,10 +367,15 @@ OUT.mkdir(parents=True, exist_ok=True)
 for existing in list(bpy.data.objects):
     bpy.data.objects.remove(existing)
 objects = [grass(), flower(), poppy(), dead_tree(), barbed_wire(),
-           grass_far(), poppy_middle(), poppy_far(), barbed_wire_far()]
+           grass_far(), poppy_middle(), poppy_far(), barbed_wire_far(),
+           pine(), pine("pine_far", ((1.0, 4.6, 1.7), (3.4, 7.1, 1.1)), 3),
+           pine("snowy_pine", snow=True),
+           pine("snowy_pine_far", ((1.0, 4.6, 1.7), (3.4, 7.1, 1.1)), 3, snow=True),
+           tree(), tree("tree_far", (((0.0, 0.0, 4.1), 1.95), ((0.2, 0.0, 3.3), 1.75)), 1),
+           rock()]
 for o in objects:
     export(o)
 for i, o in enumerate(objects):
-    o.location.x = i * 2.5  # side by side in the editable file only
+    o.location.x = i * 4.0  # side by side in the editable file only
 bpy.context.preferences.filepaths.save_version = 0
 bpy.ops.wm.save_as_mainfile(filepath=str(ROOT / "blender" / "assets.blend"))

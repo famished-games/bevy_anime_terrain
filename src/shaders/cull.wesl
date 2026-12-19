@@ -14,13 +14,14 @@ struct Job {
 @group(0) @binding(0) var<uniform> field: Field;
 @group(0) @binding(1) var map_texture: texture_2d<f32>;
 @group(0) @binding(2) var map_sampler: sampler;
-@group(0) @binding(3) var height_texture: texture_2d<f32>;
-@group(0) @binding(4) var cover_texture: texture_2d<f32>;
-@group(0) @binding(5) var<storage, read> jobs: array<Job>;
+@group(0) @binding(3) var surface_texture: texture_2d<f32>;
+@group(0) @binding(4) var height_texture: texture_2d<f32>;
+@group(0) @binding(5) var cover_texture: texture_2d<f32>;
+@group(0) @binding(6) var<storage, read> jobs: array<Job>;
 // Three indirect draws of five words, then the number of survivors for each. The
 // second word of a draw is its number of instances: here, of bunches of plants.
-@group(0) @binding(6) var<storage, read_write> draws: array<atomic<u32>>;
-@group(0) @binding(7) var<storage, read_write> survivors: array<Plant>;
+@group(0) @binding(7) var<storage, read_write> draws: array<atomic<u32>>;
+@group(0) @binding(8) var<storage, read_write> survivors: array<Plant>;
 
 // Same as in noise.rs.
 fn hash_cell(x: u32, y: u32, seed: u32) -> u32 {
@@ -121,7 +122,12 @@ fn cull(
     if (map.r < 0.004) {
         return;
     }
-    let home = mix(layer.habitat.y, layer.habitat.x, smoothstep(0.2, 0.8, map.r));
+    let soil = mix(layer.habitat.y, layer.habitat.x, smoothstep(0.2, 0.8, map.r));
+    let others = smoothstep(vec3<f32>(0.25), vec3<f32>(0.6),
+        textureSampleLevel(surface_texture, map_sampler, uv, 0.0).rgb);
+    // Grass painted over the rest grows there all the same.
+    let bare = clamp(others.r + others.g + others.b, 0.0, 1.0);
+    let home = soil * (1.0 - bare) + min(dot(others, layer.surfaces.xyz), bare);
     if (cover < 0.3 || home <= 0.0) {
         return;
     }

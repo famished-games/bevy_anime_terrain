@@ -20,7 +20,7 @@ use bevy::{
 pub(crate) struct MapUpdate {
     pub image: AssetId<Image>,
     pub rect: URect,
-    /// RGBA8 texels of `rect` only.
+    /// Texels of `rect` only, 4 bytes each.
     pub pixels: Vec<u8>,
     /// Frames spent waiting for the texture, which may not exist yet, or any more.
     pub age: u32,

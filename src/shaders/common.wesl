@@ -23,7 +23,7 @@ struct Style {
     // terrain size (xy), haze start, haze end
     extent: vec4<f32>,
     water: vec4<f32>,
-    // wetness, water level, distance where `far_tint` replaces the plants
+    // wetness, water level, distance where `far_tint` replaces the plants, 1 for a sea
     wet: vec4<f32>,
     // colour of a sea of flowers too far to be drawn, and how much it covers
     far_tint: vec4<f32>,
@@ -31,6 +31,15 @@ struct Style {
     asphalt_shadow: vec4<f32>,
     road_lines: vec4<f32>,
     sidewalk: vec4<f32>,
+    shallow_water: vec4<f32>,
+    foam: vec4<f32>,
+    rock_a: vec4<f32>,
+    rock_b: vec4<f32>,
+    rock_shadow: vec4<f32>,
+    snow: vec4<f32>,
+    snow_shadow: vec4<f32>,
+    sand: vec4<f32>,
+    sand_shadow: vec4<f32>,
 }
 
 // The baked map: r = grass, g = colour variation, ba = normal xz.

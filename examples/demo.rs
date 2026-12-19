@@ -1,7 +1,7 @@
 //! Interactive demo: `cargo run --example demo`
 //!
 //! With `SHOT=file.png` in the environment, saves one picture and quits.
-//! `VIEW=x,y,z,tx,ty,tz` places the camera, `SCENE=0..5` picks the scene,
+//! `VIEW=x,y,z,tx,ty,tz` places the camera, `SCENE=0..8` picks the scene,
 //! `SIZE=1000` sets the side of the terrain in metres and `PAINT=1` digs a ring, to
 //! check painting without a mouse.
 
@@ -20,13 +20,16 @@ use bevy_anime_terrain::prelude::*;
 
 type Scene = (fn() -> AnimeTerrain, fn() -> AnimeTerrainStyle);
 
-const SCENES: [Scene; 6] = [
+const SCENES: [Scene; 9] = [
     (AnimeTerrain::default, AnimeTerrainStyle::meadow),
     (AnimeTerrain::default, AnimeTerrainStyle::sunny),
     (AnimeTerrain::default, AnimeTerrainStyle::autumn),
     (AnimeTerrain::poppy_field, AnimeTerrainStyle::poppies),
     (AnimeTerrain::battlefield, AnimeTerrainStyle::battlefield),
     (roads, AnimeTerrainStyle::meadow),
+    (AnimeTerrain::mountains, AnimeTerrainStyle::alpine),
+    (AnimeTerrain::islands, AnimeTerrainStyle::coast),
+    (AnimeTerrain::winter, AnimeTerrainStyle::winter),
 ];
 const ROADS: usize = 5;
 /// The first scenes share their terrain, and only differ by their style.
@@ -83,8 +86,10 @@ struct CurrentScene {
 
 impl CurrentScene {
     fn terrain(&self) -> AnimeTerrain {
-        let size = if self.index == ROADS { self.size.max(260.0) } else { self.size };
-        AnimeTerrain { size: Vec2::splat(size), ..SCENES[self.index].0() }
+        let scene = SCENES[self.index].0();
+        // Mountains and islands need their room.
+        let least = if self.index == ROADS { 260.0 } else { scene.size.x };
+        AnimeTerrain { size: Vec2::splat(self.size.max(least)), ..scene }
     }
 
     fn style(&self) -> AnimeTerrainStyle {
@@ -194,7 +199,8 @@ fn setup(
             Text::new(
                 "Left click: grow grass    Shift + left click: dig a path\n\
                  Right drag: orbit    Middle drag, arrows: move    Wheel: zoom\n\
-                 1 2 3: meadows    4: poppies    5: battlefield    6: roads\n\
+                 1 2 3: meadows    4: poppies    5: battlefield\n\
+                 6: roads    7: mountains    8: islands    9: winter\n\
                  R: new terrain    G: size of the terrain (100 m, 1 km, 3 km)",
             ),
             Node { position_type: PositionType::Absolute, top: px(10), left: px(10), ..default() },
@@ -290,9 +296,8 @@ fn keys(
     if keyboard.just_pressed(KeyCode::KeyR) {
         terrain.seed += 1;
     }
-    use KeyCode::{Digit1, Digit2, Digit3, Digit4, Digit5, Digit6};
-    let digits =
-        [Digit1, Digit2, Digit3, Digit4, Digit5, Digit6];
+    use KeyCode::{Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9};
+    let digits = [Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9];
     let previous = current.index;
     let resize = keyboard.just_pressed(KeyCode::KeyG);
     if resize {

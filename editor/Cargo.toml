@@ -1,0 +1,16 @@
+[package]
+name = "terrain_editor"
+version = "0.1.0"
+edition = "2024"
+description = "Editor for the maps of bevy_anime_terrain."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = "0.20.1"
+bevy_anime_terrain = { path = ".." }
+bevy_egui = "0.43.2"
+rfd = "0.18"
+
+[features]
+# Plays back the mouse and the keyboard, for the checks.
+script = []

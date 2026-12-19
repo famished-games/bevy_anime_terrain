@@ -4,7 +4,51 @@ use std::sync::Arc;
 
 use bevy::{math::URect, prelude::*};
 
-use crate::{generate::relief, noise::fbm, roads::RoadMap};
+use crate::{edits::Surface, noise::fbm, roads::RoadMap, site::relief};
+
+/// Values of a rectangle of a larger grid.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Grid<T> {
+    /// `max` excluded.
+    pub rect: URect,
+    pub values: Vec<T>,
+}
+
+impl<T: Copy> Grid<T> {
+    #[cfg(test)]
+    pub(crate) fn full(size: UVec2, value: T) -> Self {
+        let values = vec![value; (size.x * size.y) as usize];
+        Self { rect: URect { min: UVec2::ZERO, max: size }, values }
+    }
+
+    pub(crate) fn index(&self, x: u32, y: u32) -> usize {
+        let at = UVec2::new(x, y) - self.rect.min;
+        at.y as usize * self.rect.width() as usize + at.x as usize
+    }
+
+    pub(crate) fn get(&self, x: u32, y: u32) -> T {
+        self.values[self.index(x, y)]
+    }
+
+    /// Copies a part of the same grid.
+    pub(crate) fn paste(&mut self, part: &Self) {
+        let width = part.rect.width() as usize;
+        if width == 0 {
+            return;
+        }
+        for (y, row) in (part.rect.min.y..).zip(part.values.chunks(width)) {
+            let start = self.index(part.rect.min.x, y);
+            self.values[start..start + width].copy_from_slice(row);
+        }
+    }
+
+    pub(crate) fn map<U>(&self, value: impl Fn(&T) -> U) -> Grid<U> {
+        Grid { rect: self.rect, values: self.values.iter().map(value).collect() }
+    }
+}
+
+/// Depth of the water, in metres, at which the maps saturate. Same value in ground.wesl.
+const DEEPEST: f32 = 12.0;
 
 /// Added to an [`AnimeTerrain`](crate::AnimeTerrain) entity once it is built.
 ///
@@ -15,23 +59,27 @@ pub struct TerrainData {
     /// Cells of the height grid, which has one more vertex on each axis.
     pub(crate) cells: UVec2,
     /// Height of the solid ground, even under water.
-    pub(crate) heights: Vec<f32>,
+    pub(crate) heights: Grid<f32>,
     /// Size of the mask, and of the map baked from it, in texels.
     pub(crate) resolution: UVec2,
     /// Grass, from 0 to 255.
-    pub(crate) mask: Vec<u8>,
+    pub(crate) mask: Grid<u8>,
+    /// Rock, snow and sand, from 0 to 255.
+    pub(crate) surfaces: Grid<[u8; 3]>,
     pub(crate) seed: u32,
     pub(crate) relief_size: f32,
     pub(crate) relief_height: f32,
     pub(crate) color_patch_size: f32,
     pub(crate) bare_relief: f32,
     pub(crate) water_level: Option<f32>,
+    /// The water goes on beyond the terrain, with waves.
+    pub(crate) sea: bool,
     /// Colour of the ground beyond `far_distance`, in place of dense flowers.
     pub(crate) far_tint: Vec4,
     pub(crate) far_distance: f32,
     pub(crate) roads: Option<Arc<RoadMap>>,
-    /// Texels covered by a road. Empty without roads.
-    pub(crate) paved: Vec<bool>,
+    /// Texels covered by a road.
+    pub(crate) paved: Grid<bool>,
     /// Texels whose baked map is out of date (`max` excluded).
     pub(crate) dirty: Option<URect>,
 }
@@ -46,7 +94,7 @@ impl TerrainData {
     }
 
     pub(crate) fn vertex_height(&self, x: u32, z: u32) -> f32 {
-        self.heights[(z * (self.cells.x + 1) + x) as usize]
+        self.heights.get(x, z)
     }
 
     pub(crate) fn vertex_position(&self, vertex: UVec2) -> Vec2 {
@@ -68,8 +116,8 @@ impl TerrainData {
         let max = cells.max.min(self.cells);
         let mut range = Vec2::new(f32::INFINITY, f32::NEG_INFINITY);
         for z in cells.min.y..=max.y {
-            let row = (z * (self.cells.x + 1)) as usize;
-            for h in &self.heights[row + cells.min.x as usize..=row + max.x as usize] {
+            let row = self.heights.index(cells.min.x, z)..=self.heights.index(max.x, z);
+            for h in &self.heights.values[row] {
                 range = Vec2::new(range.x.min(*h), range.y.max(*h));
             }
         }
@@ -85,7 +133,7 @@ impl TerrainData {
         self.water_level.map_or(bed, |level| bed.max(level))
     }
 
-    fn bed_at(&self, p: Vec2) -> f32 {
+    pub(crate) fn bed_at(&self, p: Vec2) -> f32 {
         let cells = self.cells.as_vec2();
         let g = ((p / self.size + 0.5) * cells).clamp(Vec2::ZERO, cells);
         let c = g.as_uvec2().min(self.cells - 1);
@@ -127,16 +175,43 @@ impl TerrainData {
         Vec3::new(-dx / (2.0 * e.x), 1.0, -dz / (2.0 * e.y)).normalize()
     }
 
+    fn texel_at(&self, p: Vec2) -> UVec2 {
+        let resolution = self.resolution.as_vec2();
+        ((p / self.size + 0.5) * resolution).clamp(Vec2::ZERO, resolution - 1.0).as_uvec2()
+    }
+
     /// Amount of grass: 0 on bare ground, 1 in full grass.
     pub fn grass_at(&self, p: Vec2) -> f32 {
-        let resolution = self.resolution.as_vec2();
-        let t = ((p / self.size + 0.5) * resolution).clamp(Vec2::ZERO, resolution - 1.0);
-        let t = t.as_uvec2();
-        self.mask[(t.y * self.resolution.x + t.x) as usize] as f32 / 255.0
+        let t = self.texel_at(p);
+        self.mask.get(t.x, t.y) as f32 / 255.0
+    }
+
+    /// What the ground is mostly made of, for footsteps or tyres. See also
+    /// [`Self::is_road`] and [`Self::is_water`].
+    pub fn surface_at(&self, p: Vec2) -> Surface {
+        let t = self.texel_at(p);
+        let [rock, snow, sand] = self.surfaces.get(t.x, t.y);
+        let covers = [(rock, Surface::Rock), (snow, Surface::Snow), (sand, Surface::Sand)];
+        match covers.into_iter().max_by_key(|(amount, _)| *amount) {
+            Some((128.., surface)) => surface,
+            _ if self.mask.get(t.x, t.y) >= 115 => Surface::Grass,
+            _ => Surface::Dirt,
+        }
+    }
+
+    /// Copies a part of the same terrain, built apart.
+    pub(crate) fn paste(&mut self, part: &Self) {
+        self.heights.paste(&part.heights);
+        self.mask.paste(&part.mask);
+        self.surfaces.paste(&part.surfaces);
+        self.paved.paste(&part.paved);
     }
 
     /// Paints with a soft round brush: a positive `amount` grows grass, a negative
     /// one digs a path. Roads stay as they are. The change is visible on the next frame.
+    ///
+    /// Meant for the game: it is lost where the terrain is built again. What belongs to
+    /// the terrain goes in [`AnimeTerrain::paint`](crate::AnimeTerrain).
     pub fn paint(&mut self, center: Vec2, radius: f32, amount: f32) {
         let to_texel = self.resolution.as_vec2() / self.size;
         let low = (center - radius + self.size * 0.5) * to_texel;
@@ -151,11 +226,11 @@ impl TerrainData {
             for x in min.x..max.x {
                 let p = (Vec2::new(x as f32, y as f32) + 0.5) / to_texel - self.size * 0.5;
                 let falloff = 1.0 - smoothstep(0.4, 1.0, p.distance(center) / radius);
-                let index = (y * self.resolution.x + x) as usize;
-                if self.paved.get(index) == Some(&true) {
+                if self.paved.get(x, y) {
                     continue;
                 }
-                let value = &mut self.mask[index];
+                let index = self.mask.index(x, y);
+                let value = &mut self.mask.values[index];
                 // Rounded away from zero, so that the lightest touch still paints.
                 let change = amount * falloff * 255.0;
                 let change = if change > 0.0 { change.ceil() } else { change.floor() };
@@ -205,10 +280,12 @@ impl TerrainData {
     /// The RGBA8 texels of `rect` read by the shaders: grass mask, colour variation,
     /// and the X and Z of the shading normal. That normal is the one of a lumpier
     /// ground than the real one: the "transfer normals from a displaced mesh" step.
-    pub(crate) fn bake(&self, rect: URect) -> Vec<u8> {
+    ///
+    /// Then those of the second map: rock, snow, sand, depth of the water.
+    pub(crate) fn bake(&self, rect: URect) -> (Vec<u8>, Vec<u8>) {
         let texel = self.size / self.resolution.as_vec2();
         let center = |x: u32, y: u32| (UVec2::new(x, y).as_vec2() + 0.5) * texel - self.size * 0.5;
-        let grass = |x: u32, y: u32| self.mask[(y * self.resolution.x + x) as usize];
+        let grass = |x: u32, y: u32| self.mask.get(x, y);
 
         // The relief, with the neighbours of the rectangle.
         let min = rect.min.saturating_sub(UVec2::ONE);
@@ -230,6 +307,7 @@ impl TerrainData {
 
         let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         let mut pixels = Vec::with_capacity((rect.width() * rect.height() * 4) as usize);
+        let mut surfaces = Vec::with_capacity(pixels.capacity());
         for y in rect.min.y..rect.max.y {
             for x in rect.min.x..rect.max.x {
                 let (x0, x1) = (x.saturating_sub(1), (x + 1).min(self.resolution.x - 1));
@@ -248,16 +326,20 @@ impl TerrainData {
                 .normalize();
                 let shade = fbm(p / self.color_patch_size, 2, self.seed ^ 0xC010);
                 // 0 is for roads only, where even what grows anywhere does not.
-                let paved = self.paved.get((y * self.resolution.x + x) as usize) == Some(&true);
+                let paved = self.paved.get(x, y);
                 pixels.extend([
                     if paved { 0 } else { grass(x, y).max(4) },
                     byte(smoothstep(-0.28, 0.28, shade)),
                     byte(normal.x * 0.5 + 0.5),
                     byte(normal.z * 0.5 + 0.5),
                 ]);
+                let [rock, snow, sand] = self.surfaces.get(x, y);
+                // More precise where it is shallow.
+                let depth = self.water_level.map_or(0.0, |level| level - self.bed_at(p));
+                surfaces.extend([rock, snow, sand, byte((depth.max(0.0) / DEEPEST).sqrt())]);
             }
         }
-        pixels
+        (pixels, surfaces)
     }
 }
 
@@ -275,27 +357,30 @@ pub(crate) mod tests {
         TerrainData {
             size: cells.as_vec2(),
             cells,
-            heights: vec![0.0; ((cells.x + 1) * (cells.y + 1)) as usize],
+            heights: Grid::full(cells + 1, 0.0),
             resolution: UVec2::splat(32),
-            mask: vec![255; 32 * 32],
+            mask: Grid::full(UVec2::splat(32), 255),
+            surfaces: Grid::full(UVec2::splat(32), [0; 3]),
             seed: 1,
             relief_size: 3.0,
             relief_height: 1.0,
             color_patch_size: 5.0,
             bare_relief: 0.0,
             water_level: None,
+            sea: false,
             far_tint: Vec4::ZERO,
             far_distance: 1.0,
             roads: None,
-            paved: Vec::new(),
+            paved: Grid::full(UVec2::splat(32), false),
             dirty: None,
         }
     }
 
     /// 8 x 8 m, one cell per metre, sloping up along +X.
     fn slope() -> TerrainData {
-        let heights = (0..81).map(|i| (i % 9) as f32 * 0.5).collect();
-        TerrainData { heights, ..flat(UVec2::splat(8)) }
+        let mut data = flat(UVec2::splat(8));
+        data.heights.values = (0..81).map(|i| (i % 9) as f32 * 0.5).collect();
+        data
     }
 
     #[test]
@@ -342,7 +427,7 @@ pub(crate) mod tests {
         t.paint(Vec2::splat(4.0), 2.0, -1.0);
         // Baking a part gives the same texels as baking everything.
         let rect = t.dirty.unwrap();
-        let (part, whole) = (t.bake(rect), t.bake(URect::new(0, 0, 32, 32)));
+        let (part, whole) = (t.bake(rect).0, t.bake(URect::new(0, 0, 32, 32)).0);
         let width = rect.width() as usize * 4;
         for (row, y) in part.chunks(width).zip(rect.min.y as usize..) {
             let start = y * 32 * 4 + rect.min.x as usize * 4;
