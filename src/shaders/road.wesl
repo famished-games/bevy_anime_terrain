@@ -1,0 +1,172 @@
+// Roads: asphalt and its painted lines, sidewalks, signs and lamps.
+
+import bevy_pbr::render::mesh_functions;
+import bevy_pbr::render::forward_io::{Vertex, VertexOutput, decompress_vertex};
+import bevy_pbr::render::mesh_view_bindings::view;
+import bevy_pbr::render::view_transformations::position_world_to_clip;
+import package::shaders::common::{Light, Style, apply_haze, cel, dirt_color, hash, sun, value_noise};
+
+// Mirrors `RoadUniform` in road_mesh.rs.
+struct Road {
+    // half width, lane width, lanes, centre line (1 dashed, 2 solid, 3 double)
+    shape: vec4<f32>,
+    // edge lines, crosswalks, side of the traffic (1 right, -1 left)
+    options: vec4<f32>,
+}
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> style: Style;
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var<uniform> road: Road;
+
+@vertex
+fn vertex(in: Vertex) -> VertexOutput {
+    let v = decompress_vertex(in, in.instance_index);
+    var out: VertexOutput;
+    let world_from_local = mesh_functions::get_world_from_local(in.instance_index);
+    out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(v.position, 1.0));
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(v.normal, in.instance_index);
+    out.position = position_world_to_clip(out.world_position.xyz);
+    // Drawn slightly closer than it is: the distant ground is made of large quads,
+    // which would cut through the road.
+    out.position.z *= 1.004;
+    out.uv = v.uv;
+    out.uv_b = v.uv_b;
+    out.color = v.color;
+    return out;
+}
+
+// How much of a pixel `size` wide, centred on `x`, is between `a` and `b`.
+fn cover(x: f32, a: f32, b: f32, size: f32) -> f32 {
+    return clamp((min(x + size * 0.5, b) - max(x - size * 0.5, a)) / size, 0.0, 1.0);
+}
+
+// The same for dashes of `length` every `period`.
+fn dashes(x: f32, length: f32, period: f32, size: f32) -> f32 {
+    let at = (fract(x / period) - 0.5) * period;
+    let sharp = cover(at, -length * 0.5, length * 0.5, size);
+    return mix(sharp, length / period, smoothstep(period * 0.3, period * 0.8, size));
+}
+
+// Paint at an end of the road, `d` metres before it. `x` is positive on the side of
+// those who arrive.
+fn end_lines(mark: f32, x: f32, d: f32, size: vec2<f32>) -> f32 {
+    if (mark < 0.5 || d > 8.0) {
+        return 0.0;
+    }
+    let half = road.shape.y * road.shape.z * 0.5;
+    let crossing = road.options.y;
+    // A single lane is shared by both directions.
+    let left = select(0.12, -half, road.shape.z < 1.5);
+    let lane = cover(x, left, half, size.x);
+    var paint = crossing * cover(d, 2.0, 5.0, size.y) * cover(x, 0.2 - half, half - 0.2, size.x)
+        * dashes(x, 0.5, 1.0, size.x);
+    if (mark < 1.5) {
+        let line = mix(0.5, 5.9, crossing);
+        paint = max(paint, lane * cover(d, line, line + 0.5, size.y));
+    } else if (mark < 2.5) {
+        paint = max(paint, lane * cover(d, 0.4, 0.85, size.y) * dashes(x, 0.5, 0.85, size.x));
+    }
+    return paint;
+}
+
+fn road_lines(uv: vec2<f32>, to_end: f32, marks: vec2<f32>) -> f32 {
+    let size = max(fwidth(uv), vec2<f32>(0.0001));
+    let lane = road.shape.y;
+    let lanes = round(road.shape.z);
+    let half = lane * lanes * 0.5;
+    let x = uv.x;
+
+    // How far the next painted end is, and where the lines must stop before it.
+    let near = min(select(1e6, uv.y, marks.x > 0.5), select(1e6, to_end, marks.y > 0.5));
+    let clear = mix(0.6, 6.4, road.options.y);
+    let open = smoothstep(clear - size.y * 0.5, clear + size.y * 0.5, near);
+
+    var paint = road.options.x * cover(abs(x), half - 0.02, half + 0.14, size.x);
+    let k = round((x + half) / lane);
+    if (k > 0.5 && k < lanes - 0.5) {
+        let off = x + half - k * lane;
+        let dashed = cover(off, -0.07, 0.07, size.x) * dashes(uv.y, 3.0, 8.0, size.y);
+        let solid = cover(off, -0.07, 0.07, size.x);
+        var line = dashed;
+        if (abs(k * 2.0 - lanes) < 0.5) {
+            let kind = road.shape.w;
+            if (kind < 0.5) {
+                line = 0.0;
+            } else if (kind > 2.5) {
+                line = cover(abs(off), 0.08, 0.2, size.x);
+            } else if (kind > 1.5 || near < clear + 15.0) {
+                // No overtaking close to a junction.
+                line = solid;
+            }
+        }
+        paint = max(paint, line * open);
+    }
+    let side = road.options.z;
+    paint = max(paint, end_lines(marks.x, -x * side, uv.y, size));
+    return max(paint, end_lines(marks.y, x * side, to_end, size));
+}
+
+fn asphalt(light: Light, position: vec3<f32>, tracks: f32, paint: f32) -> vec3<f32> {
+    // Broad flat patches, as brush strokes.
+    let broad = value_noise(position.xz * vec2<f32>(0.35, 0.8));
+    let fine = value_noise(position.xz * vec2<f32>(1.7, 3.1) + 13.0);
+    let tone = 1.0 + (smoothstep(0.42, 0.5, broad) - 0.5) * 0.09
+        + (smoothstep(0.6, 0.68, fine) - 0.3) * 0.06 + tracks * 0.1;
+    let base = style.asphalt.rgb * tone;
+    let dab = fine - 0.5;
+    let ground = cel(style, light, dab * 0.3, base, style.asphalt_shadow.rgb * tone, base * 1.06);
+    // Paint slightly worn by the traffic.
+    let worn = smoothstep(0.16, 0.24, value_noise(position.xz * 5.0));
+    let lines = style.road_lines.rgb;
+    let dark = lines * mix(vec3<f32>(0.5, 0.52, 0.64), vec3<f32>(1.0), smoothstep(0.25, 0.75, light.shadow));
+    return mix(ground, dark * light.tint, paint * mix(0.55, 1.0, worn));
+}
+
+@fragment
+fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    let position = in.world_position.xyz;
+    let matter = in.color.a;
+    var normal = normalize(in.world_normal);
+    if (matter < 2.5) {
+        // Gentle slopes keep an even tone.
+        normal = normalize(normal + vec3<f32>(0.0, 1.5, 0.0));
+    }
+    let light = sun(normal, position, in.position.xy);
+    let size = max(fwidth(in.uv), vec2<f32>(0.0001));
+    let paint = road_lines(in.uv, in.uv_b.x, in.color.rg);
+    let edge = in.color.r * cover(in.uv.x, 0.24, 0.4, size.x);
+    let dab = value_noise(position.xz * vec2<f32>(3.1, 6.3)) - 0.5;
+
+    var color: vec3<f32>;
+    if (matter < 0.5) {
+        // Lighter where the wheels pass.
+        let lane = road.shape.y;
+        let in_lane = abs(fract(in.uv.x / lane + fract(road.shape.z * 0.5)) - 0.5) * lane;
+        let wheels = 1.0 - smoothstep(0.25, 0.6, abs(in_lane - 0.8));
+        color = asphalt(light, position, wheels, paint);
+    } else if (matter < 1.5) {
+        color = asphalt(light, position, 0.0, edge);
+    } else if (matter < 3.5) {
+        var tone = 1.0;
+        if (matter < 2.5) {
+            // Curb stones, then slabs.
+            let curb = in.uv.x < 0.22;
+            let slab = vec2<f32>(floor((in.uv.x - 0.22) / 0.9), floor(in.uv.y / 1.2));
+            tone = select(0.95 + 0.09 * hash(slab), 1.09, curb);
+            let joint = max(cover(fract(in.uv.y / 1.2) * 1.2, 0.0, 0.05, size.y),
+                cover(in.uv.x, 0.2, 0.25, size.x));
+            let row = cover(fract((in.uv.x - 0.22) / 0.9) * 0.9, 0.0, 0.05, size.x) * f32(!curb);
+            tone *= 1.0 - 0.24 * max(joint, row);
+        } else {
+            tone = 0.86;
+        }
+        let base = style.sidewalk.rgb * tone;
+        color = cel(style, light, dab, base, base * vec3<f32>(0.5, 0.53, 0.66), base * 1.05);
+    } else if (matter < 4.5) {
+        let grit = smoothstep(0.45, 0.6, value_noise(position.xz * 4.0));
+        color = dirt_color(style, light, dab, grit);
+    } else {
+        let base = in.color.rgb;
+        color = cel(style, light, 0.0, base, base * vec3<f32>(0.5, 0.52, 0.66), base * 1.08);
+    }
+    return vec4<f32>(apply_haze(style, color, position), 1.0);
+}

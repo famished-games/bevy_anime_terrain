@@ -1,0 +1,151 @@
+//! Everything that can change while the game runs without rebuilding the terrain.
+
+use bevy::prelude::*;
+
+/// Colours, cel shading, wind and haze of an [`AnimeTerrain`](crate::AnimeTerrain).
+#[derive(Component, Clone, Debug)]
+pub struct AnimeTerrainStyle {
+    /// The two base greens, mixed by a large-scale noise.
+    pub grass: [Color; 2],
+    pub grass_shadow: Color,
+    pub grass_highlight: Color,
+    /// The two base colours of the bare ground.
+    pub dirt: [Color; 2],
+    pub dirt_shadow: Color,
+    /// Glints of the sky on bare ground: 0 for dry sand, 1 for soaked mud.
+    pub wetness: f32,
+    /// Colour of the water, where [`AnimeTerrain::water_level`](crate::AnimeTerrain)
+    /// is set. It reflects the haze.
+    pub water: Color,
+
+    pub asphalt: Color,
+    pub asphalt_shadow: Color,
+    /// Paint of the roads.
+    pub road_lines: Color,
+    pub sidewalk: Color,
+
+    /// Where light turns into shadow. Flat ground is always at 0.5, whatever the
+    /// height of the sun, so shadows stay balanced.
+    pub shadow_threshold: f32,
+    /// Where light turns into highlight.
+    pub highlight_threshold: f32,
+    /// Width of both transitions: 0 is a hard cel edge.
+    pub softness: f32,
+    /// Random offset of each tuft, which makes shadow edges look like brush strokes.
+    pub brush: f32,
+    /// How much darker the root of a blade is than its tip.
+    pub root_darkening: f32,
+
+    /// Direction the wind blows to, on the XZ plane.
+    pub wind_direction: Vec2,
+    /// Sideways bend of a tip, as a fraction of the blade height.
+    pub wind_strength: f32,
+    /// Speed of the wind waves, in metres per second.
+    pub wind_speed: f32,
+    /// Length of a wind wave, in metres.
+    pub wind_wavelength: f32,
+    /// Small, fast trembling of each tuft.
+    pub wind_flutter: f32,
+    /// How much a passing wave darkens the grass.
+    pub wind_shade: f32,
+
+    /// Colour the terrain fades to in the distance; match it to your sky.
+    pub haze: Color,
+    /// Distances at which the haze starts and is complete.
+    pub haze_range: Vec2,
+}
+
+impl Default for AnimeTerrainStyle {
+    fn default() -> Self {
+        Self::meadow()
+    }
+}
+
+impl AnimeTerrainStyle {
+    /// Saturated greens and a sand path.
+    pub fn meadow() -> Self {
+        Self {
+            grass: [Color::srgb_u8(0x3F, 0x9A, 0x3C), Color::srgb_u8(0x78, 0xBE, 0x26)],
+            grass_shadow: Color::srgb_u8(0x14, 0x63, 0x3A),
+            grass_highlight: Color::srgb_u8(0x9F, 0xD8, 0x32),
+            dirt: [Color::srgb_u8(0xCF, 0xC5, 0x92), Color::srgb_u8(0xBF, 0xAE, 0x78)],
+            dirt_shadow: Color::srgb_u8(0x8C, 0x84, 0x60),
+            wetness: 0.0,
+            water: Color::srgb_u8(0x3E, 0x8F, 0xB0),
+            asphalt: Color::srgb_u8(0x6E, 0x72, 0x7E),
+            asphalt_shadow: Color::srgb_u8(0x40, 0x45, 0x5E),
+            road_lines: Color::srgb_u8(0xF4, 0xF1, 0xE6),
+            sidewalk: Color::srgb_u8(0xC6, 0xC0, 0xB2),
+            shadow_threshold: 0.42,
+            highlight_threshold: 0.68,
+            softness: 0.07,
+            brush: 0.16,
+            root_darkening: 0.22,
+            wind_direction: Vec2::new(1.0, 0.35),
+            wind_strength: 0.45,
+            wind_speed: 5.0,
+            wind_wavelength: 11.0,
+            wind_flutter: 0.07,
+            wind_shade: 0.22,
+            haze: Color::srgb_u8(0xA9, 0xD6, 0xEA),
+            haze_range: Vec2::new(60.0, 260.0),
+        }
+    }
+
+    /// Yellow-green grass under a bright sun.
+    pub fn sunny() -> Self {
+        Self {
+            grass: [Color::srgb_u8(0xA9, 0xB5, 0x3C), Color::srgb_u8(0xCC, 0xD5, 0x30)],
+            grass_shadow: Color::srgb_u8(0x49, 0x67, 0x4F),
+            grass_highlight: Color::srgb_u8(0xE2, 0xE2, 0x4E),
+            dirt: [Color::srgb_u8(0xD9, 0xC0, 0x8A), Color::srgb_u8(0xC6, 0xA6, 0x6C)],
+            dirt_shadow: Color::srgb_u8(0x8A, 0x78, 0x5C),
+            ..Self::meadow()
+        }
+    }
+
+    /// Muted greens which let the red of poppies stand out.
+    pub fn poppies() -> Self {
+        Self {
+            grass: [Color::srgb_u8(0x4C, 0x86, 0x3A), Color::srgb_u8(0x86, 0xA8, 0x3C)],
+            grass_shadow: Color::srgb_u8(0x24, 0x52, 0x3A),
+            grass_highlight: Color::srgb_u8(0xB4, 0xC8, 0x50),
+            wind_shade: 0.16,
+            ..Self::meadow()
+        }
+    }
+
+    /// Soaked mud and dead grass under a dirty sky.
+    pub fn battlefield() -> Self {
+        Self {
+            grass: [Color::srgb_u8(0x54, 0x4C, 0x36), Color::srgb_u8(0x68, 0x5B, 0x40)],
+            grass_shadow: Color::srgb_u8(0x2C, 0x28, 0x22),
+            grass_highlight: Color::srgb_u8(0x80, 0x70, 0x4E),
+            dirt: [Color::srgb_u8(0x5E, 0x4C, 0x3A), Color::srgb_u8(0x50, 0x40, 0x32)],
+            dirt_shadow: Color::srgb_u8(0x2E, 0x26, 0x22),
+            softness: 0.035,
+            asphalt: Color::srgb_u8(0x55, 0x52, 0x50),
+            asphalt_shadow: Color::srgb_u8(0x30, 0x2E, 0x32),
+            road_lines: Color::srgb_u8(0xB4, 0xAE, 0x9E),
+            wetness: 0.8,
+            water: Color::srgb_u8(0x3A, 0x3C, 0x38),
+            wind_speed: 7.0,
+            haze: Color::srgb_u8(0x8E, 0x88, 0x7C),
+            haze_range: Vec2::new(8.0, 95.0),
+            ..Self::meadow()
+        }
+    }
+
+    /// Orange and russet grass.
+    pub fn autumn() -> Self {
+        Self {
+            grass: [Color::srgb_u8(0xC0, 0x74, 0x2C), Color::srgb_u8(0xDD, 0xA2, 0x3A)],
+            grass_shadow: Color::srgb_u8(0x7A, 0x3F, 0x3A),
+            grass_highlight: Color::srgb_u8(0xF2, 0xC9, 0x5C),
+            dirt: [Color::srgb_u8(0xB8, 0x9C, 0x7E), Color::srgb_u8(0xA2, 0x84, 0x68)],
+            dirt_shadow: Color::srgb_u8(0x6E, 0x58, 0x50),
+            haze: Color::srgb_u8(0xF0, 0xD9, 0xC0),
+            ..Self::meadow()
+        }
+    }
+}

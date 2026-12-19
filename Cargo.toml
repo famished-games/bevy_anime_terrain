@@ -1,0 +1,16 @@
+[package]
+name = "bevy_anime_terrain"
+version = "0.1.0"
+edition = "2024"
+description = "Generic anime-style terrain plugin for Bevy: painted mask, instanced grass, baked normals, cel shading and wind."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = "0.20.1"
+bytemuck = { version = "1", features = ["derive"] }
+
+# Fast dev builds: optimise dependencies, keep our own code quick to compile.
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
