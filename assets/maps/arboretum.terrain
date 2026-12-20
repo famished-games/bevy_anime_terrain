@@ -1398,7 +1398,7 @@
                     clumps: 15,
                     clump_size: 0.5,
                     roughness: 0.6,
-                    leaves: 1.0,
+                    leaves: 0.9,
                     seed: 24,
                 )),
                 middle_mesh: None,
