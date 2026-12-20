@@ -1,6 +1,6 @@
 # Éditeur de cartes
 
-![éditeur](editor.jpg)
+![éditeur](images/editor.jpg)
 
 ```
 cargo run -p terrain_editor -- chemin/vers/mon_jeu/assets
@@ -47,6 +47,8 @@ sélectionnée a une flèche : sa direction donne l'angle, sa longueur dit jusqu
 garde. Ctrl : pas de 15°. L'angle et la longueur se tapent aussi dans le panneau de droite,
 où « Auto » rend la flèche au lissage automatique.
 
+![route sélectionnée et ses flèches](images/editor_roads.jpg)
+
 **Filtre de sélection**, comme dans KiCad, dans l'outil Sélection : cochez ce que la souris
 peut prendre (routes, points, reliefs, bâtiments, ou un seul modèle). « seul » ne garde
 que cette ligne, « Tout » remet tout.
@@ -56,6 +58,12 @@ que cette ligne, « Tout » remet tout.
 niveaux de détail, lumière seule, shaders. Un panneau donne la légende, le nombre de
 triangles et le temps de chaque étape sur la carte graphique ; F4 le garde dans la vue normale.
 Dans votre jeu : changez la ressource `TerrainView`.
+
+| | |
+|---|---|
+| ![image et triangles](images/view_wireframe.jpg)<br>image avec ses triangles | ![triangles](images/view_triangles.jpg)<br>triangles en couleur |
+| ![orientation](images/view_normals.jpg)<br>orientation des faces | ![niveaux](images/view_levels.jpg)<br>niveaux de détail |
+| ![lumière](images/view_light.jpg)<br>lumière et ombres seules | ![shaders](images/view_shaders.jpg)<br>quel shader dessine quoi |
 
 **Lumière.** Dans Ambiance > Lumière : « Midi », « Après-midi », « Heure dorée » ou
 « Couchant » en un clic, puis la direction, la chaleur, le ciel dans les ombres, le soleil à
@@ -73,6 +81,13 @@ Dans le jeu, une ligne suffit :
 commands.spawn(TerrainScene(asset_server.load("cartes/vallee.terrain")));
 ```
 
+## Créer un arbre
+
+L'outil Arbres montre les trois versions fabriquées à partir des mêmes réglages : de près, à
+mi-distance et de loin.
+
+![outil Arbres](images/editor_trees.jpg)
+
 ## Ajouter vos modèles
 
 Copiez un `.glb` n'importe où dans `assets` (ou bouton « Importer… »). Il apparaît aussitôt :
@@ -86,7 +101,7 @@ triangles. `blender/generate_samples.py` crée les exemples de `assets`.
 
 ## Partir d'un lieu réel
 
-![lacets du Stelvio](stelvio.jpg)
+![lacets du Stelvio](images/stelvio.jpg)
 
 `assets/maps/stelvio.terrain` est le col du Stelvio : 3,2 × 2,4 km de relief réel, la SS38
 et ses lacets, les bâtiments du col et de Franzenshöhe à leur place. La hauteur 0 y est à

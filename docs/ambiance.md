@@ -1,12 +1,15 @@
 # Régler l'ambiance
 
-| Après-midi (`sun.y` = 42) | Heure dorée (`sun.y` = 17) |
+| | |
 |---|---|
-| ![après-midi](trees.jpg) | ![heure dorée](golden.jpg) |
+| ![midi](images/sun_noon.jpg)<br>Midi, `sun.y` = 62 | ![après-midi](images/sun_afternoon.jpg)<br>Après-midi, `sun.y` = 42 |
+| ![heure dorée](images/sun_golden.jpg)<br>Heure dorée, `sun.y` = 17 | ![couchant](images/sun_sunset.jpg)<br>Couchant, `sun.y` = 7 |
 
 Tout ce qui suit est dans `AnimeTerrainStyle`. On peut le changer à tout moment, en jeu
 aussi : le terrain n'est pas reconstruit. Dans l'éditeur, c'est le panneau **Ambiance**, et
 tout est enregistré avec la carte.
+
+![panneau Ambiance](images/editor_style.jpg)
 
 Partez d'un style tout fait et ne changez que le nécessaire :
 
@@ -18,16 +21,15 @@ AnimeTerrainStyle {
 }
 ```
 
-| Style | Dans l'éditeur |
+Les huit styles, sur la même carte et à la même heure. Ils ne changent ni les arbres ni le
+relief, seulement les couleurs, la brume, le ciel et le lointain :
+
+| | |
 |---|---|
-| `meadow` | Prairie (par défaut) |
-| `sunny` | Ensoleillé |
-| `autumn` | Automne |
-| `alpine` | Montagne |
-| `coast` | Côte |
-| `winter` | Hiver |
-| `poppies` | Coquelicots |
-| `battlefield` | Champ de bataille |
+| ![Prairie (par défaut)](images/style_meadow.jpg)<br>`meadow` : Prairie (par défaut) | ![Ensoleillé](images/style_sunny.jpg)<br>`sunny` : Ensoleillé |
+| ![Automne](images/style_autumn.jpg)<br>`autumn` : Automne | ![Montagne](images/style_alpine.jpg)<br>`alpine` : Montagne |
+| ![Côte](images/style_coast.jpg)<br>`coast` : Côte | ![Hiver](images/style_winter.jpg)<br>`winter` : Hiver |
+| ![Coquelicots](images/style_poppies.jpg)<br>`poppies` : Coquelicots | ![Champ de bataille](images/style_battlefield.jpg)<br>`battlefield` : Champ de bataille |
 
 Les valeurs « au départ » ci-dessous sont celles de `meadow`.
 
@@ -93,6 +95,12 @@ fn soir(time: Res<Time>, mut styles: Query<&mut AnimeTerrainStyle>) {
 | `horizon` | `Hills` | lointain peint : `Hills`, `Forest`, `Mountains`, `SnowyMountains`, `Islands`, `None` |
 | `horizon_height` | 1 | hauteur du lointain |
 | `surroundings` | `true` | prolonge le terrain au-delà de la carte |
+
+| | |
+|---|---|
+| ![collines](images/horizon_hills.jpg)<br>`Hills` | ![forêts](images/horizon_forest.jpg)<br>`Forest` |
+| ![montagnes](images/horizon_mountains.jpg)<br>`Mountains` | ![montagnes enneigées](images/horizon_snowy_mountains.jpg)<br>`SnowyMountains` |
+| ![îles](images/horizon_islands.jpg)<br>`Islands` |  |
 
 **Si le jeu rame**, baissez d'abord `haze_range` : c'est la distance de vue.
 

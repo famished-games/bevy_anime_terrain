@@ -3,7 +3,7 @@
 Plugin Bevy 0.20 pour générer des terrains d'herbe au style anime, d'après le
 [tutoriel Blender de trungduyng](https://trungduyng.substack.com/p/anime-grass-tutorial-blender).
 
-![aperçu](docs/preview.jpg)
+![aperçu](docs/images/preview.jpg)
 
 ```
 cargo run --example demo
@@ -23,6 +23,11 @@ cargo run --example demo
 | R | nouveau terrain |
 | G | taille de la carte : 100 m, 1 km, 3 km |
 
+| | |
+|---|---|
+| ![heure dorée](docs/images/sun_golden.jpg)<br>Heure dorée, `sun.y` = 17 | ![couchant](docs/images/sun_sunset.jpg)<br>Couchant, `sun.y` = 7 |
+| ![arbres](docs/images/trees.jpg)<br>Arbres faits de bouquets peints | ![Stelvio](docs/images/stelvio.jpg)<br>Le col du Stelvio, relief et routes réels |
+
 ## Documentation
 
 | | |
@@ -34,7 +39,7 @@ cargo run --example demo
 
 ## Éditeur de cartes
 
-![éditeur](docs/editor.jpg)
+![éditeur](docs/images/editor.jpg)
 
 ```
 cargo run -p terrain_editor -- chemin/vers/mon_jeu/assets
@@ -55,8 +60,8 @@ commands.spawn(TerrainScene(asset_server.load("cartes/vallee.terrain")));
 
 | | |
 |---|---|
-| ![coquelicots](docs/poppies.jpg) | ![champ de bataille](docs/battlefield.jpg) |
-| ![montagnes](docs/mountains.jpg) | ![îles](docs/islands.jpg) |
+| ![coquelicots](docs/images/poppies.jpg) | ![champ de bataille](docs/images/battlefield.jpg) |
+| ![montagnes](docs/images/mountains.jpg) | ![îles](docs/images/islands.jpg) |
 
 ```rust
 commands.spawn((AnimeTerrain::poppy_field(), AnimeTerrainStyle::poppies()));
@@ -68,7 +73,8 @@ commands.spawn((AnimeTerrain::winter(), AnimeTerrainStyle::winter()));
 
 Le ciel peint (dégradé, nuages, soleil) vient avec le terrain : `AnimeTerrainStyle::sky` est
 la couleur du haut du ciel, `haze` celle de l'horizon et `clouds` la quantité de nuages, de 0 à 1.
-Les nuages passent aussi en ombre sur le sol et les plantes. Pour garder votre propre ciel,
+Tous les styles et réglages en images : [ambiance](docs/ambiance.md). Les nuages passent aussi
+en ombre sur le sol et les plantes. Pour garder votre propre ciel,
 donnez à `sky` une opacité nulle.
 
 Au-delà des bords de la carte, `AnimeTerrainStyle::horizon` peint un lointain éclairé par le
@@ -151,7 +157,7 @@ sert ne peut pas être enregistrée.
 
 ## Routes
 
-![routes](docs/roads.jpg)
+![routes](docs/images/roads.jpg)
 
 Une route se dessine morceau par morceau, comme avec un crayon. Le terrain est creusé ou
 remblayé autour, et rien ne pousse dessus.
@@ -200,7 +206,7 @@ commands.spawn(AnimeTerrain { size: Vec2::splat(250.0), roads: routes, ..default
 
 ## Grandes cartes
 
-![prairie de 2 km](docs/large.jpg)
+![prairie de 2 km](docs/images/large.jpg)
 
 Il suffit d'augmenter `size`. Le terrain se construit en arrière-plan (l'ancien reste
 affiché) et le sol lointain est simplifié. À chaque image, un compute shader place les
@@ -229,6 +235,8 @@ l'écran, ni derrière une colline. Le coût par image dépend donc de la distan
 | Densité réduite avec la distance | `full_density_distance`, `min_density` |
 
 ## Créer ses arbres
+
+![outil Arbres](docs/images/editor_trees.jpg)
 
 L'outil **Arbres** de l'éditeur part d'un modèle (chêne, bouleau, sapin, cerisier…) et règle
 sa silhouette, ses touffes et ses couleurs. L'aperçu montre les trois versions, fabriquées
