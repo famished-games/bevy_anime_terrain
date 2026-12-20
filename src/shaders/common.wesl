@@ -45,6 +45,8 @@ struct Style {
     // height of what is painted on the horizon, 0 for nothing, then 1 if it
     // stands on the sea, 1 if on snow; then what to show, see inspect.wesl
     horizon: vec4<f32>,
+    // how low the sun is, light of the sky in the shadows, sun through the leaves, warmth
+    light: vec4<f32>,
 }
 
 // The baked map: r = grass, g = colour variation, ba = normal xz.
@@ -70,15 +72,45 @@ fn value_noise(p: vec2<f32>) -> f32 {
     );
 }
 
-// Slow wave travelling across the field, 0..1. Moves the blades and tints them.
-fn wind_wave(style: Style, world_xz: vec2<f32>, time: f32) -> f32 {
+// Waves of several sizes travelling across the field, 0..1. They move the blades and tint
+// them. Small ones only come with a gust, and cannot be told apart from `away` metres:
+// the same spots all over a hill would look like a pattern.
+fn wind_wave(style: Style, world_xz: vec2<f32>, time: f32, away: f32) -> f32 {
     let direction = style.wind.xy;
     let across = vec2<f32>(-direction.y, direction.x);
-    let p = world_xz - direction * style.wind.w * time;
-    // Stretched across the wind, so gusts look like fronts rather than dots.
-    let q = vec2<f32>(dot(p, direction), dot(p, across) * 0.45) / style.wind_detail.x;
-    let n = value_noise(q * 2.0) * 0.7 + value_noise(q * 4.3 + 7.7) * 0.3;
-    return smoothstep(0.3, 0.75, n);
+    let size = style.wind_detail.x;
+    let run = style.wind.w * time;
+    let p = vec2<f32>(dot(world_xz, direction), dot(world_xz, across)) / size;
+    // Gusts are faster than the waves they push, and never follow the same line.
+    let gust_at = vec2<f32>(p.x - run / size * 1.35, p.y * 0.6);
+    let wide = value_noise(gust_at * 0.17 + 3.1);
+    let gust = wide * 0.6 + value_noise(turned(gust_at) * 0.47 + wide * 1.5) * 0.4;
+    let blowing = smoothstep(0.34, 0.66, gust);
+    let far = smoothstep(size * 4.0, size * 20.0, away);
+    if (far >= 1.0) {
+        return blowing * 0.7;
+    }
+    // Stretched across the wind, so waves look like fronts rather than dots. Bent by the gust.
+    let q = vec2<f32>(p.x - run / size + gust * 1.6, p.y * 0.45 + wide * 1.2);
+    let n = value_noise(q * 2.0) * 0.65 + value_noise(turned(q) * 4.3 + 7.7) * 0.35;
+    let wave = smoothstep(0.3, 0.75, n) * mix(0.3, 1.15, blowing);
+    return clamp(mix(wave, blowing * 0.7, far), 0.0, 1.0);
+}
+
+// So that the grids of two noises never line up.
+fn turned(p: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8);
+}
+
+// Which of the two greens: the small patches of the map near the camera, then whole
+// meadows further away.
+fn meadow(variation: f32, world_xz: vec2<f32>, away: f32) -> f32 {
+    let p = turned(world_xz);
+    let broad = value_noise(p / 210.0 + 11.0);
+    let middle = value_noise(world_xz / 58.0 + broad * 2.0);
+    let wide = smoothstep(0.25, 0.75, broad * 0.55 + middle * 0.45) - 0.5;
+    let small = (variation - 0.5) * mix(0.85, 0.3, smoothstep(60.0, 400.0, away));
+    return clamp(0.5 + small + wide * 1.0, 0.0, 1.0);
 }
 
 struct Light {
@@ -87,6 +119,10 @@ struct Light {
     shadow: f32,
     tint: vec3<f32>,
     direction: vec3<f32>,
+    // How much wider than usual the border of the shade is.
+    blur: f32,
+    // What makes the shade lighter or darker here and there.
+    shade: vec3<f32>,
 }
 
 // What the drifting clouds let through: 1 in the sun.
@@ -98,7 +134,7 @@ fn cloud_shadow(style: Style, world_xz: vec2<f32>, time: f32) -> f32 {
     let p = (world_xz - style.wind.xy * style.wind.w * 0.8 * time) / 130.0;
     let n = value_noise(p) * 0.62 + value_noise(p * 2.3 + 5.0) * 0.28 + value_noise(p * 7.0 + 9.0) * 0.1;
     let edge = mix(0.86, 0.5, amount);
-    return 1.0 - 0.75 * smoothstep(edge - 0.02, edge + 0.02, n);
+    return 1.0 - 0.75 * smoothstep(edge - 0.035, edge + 0.035, n);
 }
 
 // Uses the first directional light of the scene. Shadows are looked for `away` metres
@@ -106,6 +142,8 @@ fn cloud_shadow(style: Style, world_xz: vec2<f32>, time: f32) -> f32 {
 fn sun(normal: vec3<f32>, position: vec3<f32>, frag_coord: vec2<f32>, away: f32) -> Light {
     var light: Light;
     light.value = 0.5;
+    light.blur = 1.0;
+    light.shade = vec3<f32>(1.0);
     light.shadow = 1.0;
     light.tint = vec3<f32>(1.0);
     light.direction = vec3<f32>(0.0, 1.0, 0.0);
@@ -115,6 +153,8 @@ fn sun(normal: vec3<f32>, position: vec3<f32>, frag_coord: vec2<f32>, away: f32)
         light.direction = direction;
         light.value = dot(normal, direction) - direction.y + 0.5;
         light.tint = color / max(max(color.r, max(color.g, color.b)), 1e-5);
+        // A coloured light is not a dimmer one.
+        light.tint *= 1.0 + 0.55 * (1.0 - dot(light.tint, vec3<f32>(0.3, 0.59, 0.11)));
         if ((lights.directional_lights[0].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u) {
             let at = vec4<f32>(position + direction * away, 1.0);
             // Of the same sharpness as around the plant.
@@ -126,13 +166,83 @@ fn sun(normal: vec3<f32>, position: vec3<f32>, frag_coord: vec2<f32>, away: f32)
     return light;
 }
 
+// A tone in the shade: the colour itself, under the blue of the sky, shows through the
+// painted one. In the evening, it turns to lilac.
+fn shaded(style: Style, base: vec3<f32>, shadow: vec3<f32>) -> vec3<f32> {
+    let sky = mix(vec3<f32>(0.40, 0.50, 0.62), vec3<f32>(0.46, 0.42, 0.56), style.light.x);
+    return mix(shadow * mix(vec3<f32>(1.0), vec3<f32>(1.06, 0.9, 1.04), style.light.x),
+        base * sky, style.light.y * 0.7);
+}
+
+// Along the border of a shadow, where the light only grazes, colours are the richest.
+fn grazing_light(style: Style, lit: f32) -> vec3<f32> {
+    return mix(vec3<f32>(1.0), vec3<f32>(1.22, 1.0, 0.72), lit * (1.0 - lit) * 4.0 * 0.6 * style.light.w);
+}
+
+// What comes through a leaf or a blade, seen against the sun.
+fn through_leaf(style: Style, light: Light, color: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
+    let way = normalize(position - view.world_position);
+    let against = clamp(dot(way, light.direction) * 0.6 + 0.4, 0.0, 1.0);
+    return color * vec3<f32>(1.25, 1.1, 0.35) * light.tint
+        * (against * against * against * style.light.z * 1.5);
+}
+
+// The colour of the air in a direction: golden around a low sun.
+fn air(style: Style, way: vec3<f32>) -> vec3<f32> {
+    var to_sun = vec3<f32>(0.0, 1.0, 0.0);
+    if (lights.n_directional_lights > 0u) {
+        to_sun = lights.directional_lights[0].direction_to_light;
+    }
+    let low = style.light.x;
+    let toward = clamp(dot(way, to_sun) * 0.5 + 0.5, 0.0, 1.0);
+    // Painted rather than computed: blue times gold would be a dull green.
+    let light = dot(style.haze.rgb, vec3<f32>(0.3, 0.5, 0.2));
+    let lilac = vec3<f32>(0.80, 0.66, 0.92);
+    let cream = mix(vec3<f32>(1.24, 1.0, 0.56), vec3<f32>(1.36, 0.84, 0.36), low * low);
+    let evening = mix(lilac, cream, smoothstep(0.15, 0.95, toward)) * (light * 1.06 + 0.05);
+    let glow = pow(toward, 10.0) * mix(0.05, 0.14, low) * style.light.w;
+    return mix(style.haze.rgb, evening, low * 0.85) + vec3<f32>(1.0, 0.8, 0.45) * glow;
+}
+
 fn cel(style: Style, light: Light, jitter: f32, base: vec3<f32>, shadow: vec3<f32>, highlight: vec3<f32>) -> vec3<f32> {
     let v = light.value + jitter * style.cel.w;
-    let soft = max(style.cel.z, 0.001);
+    let soft = max(style.cel.z, 0.001) * light.blur;
     let lit = smoothstep(style.cel.x - soft, style.cel.x + soft, v)
         * smoothstep(0.25, 0.75, light.shadow);
     let bright = smoothstep(style.cel.y - soft, style.cel.y + soft, v);
-    return mix(shadow, mix(base, highlight, bright), lit) * light.tint;
+    let sunny = mix(base, highlight, bright) * light.tint * grazing_light(style, lit);
+    return mix(shaded(style, base, shadow) * light.shade, sunny, lit);
+}
+
+// Light finds its way into the shade in places: lighter and darker clumps of grass, which
+// melt together far away.
+fn dapple(world_xz: vec2<f32>, away: f32) -> f32 {
+    let wide = value_noise(turned(world_xz) / 8.5 + 2.0);
+    let n = wide * 0.5 + value_noise(world_xz / 2.6 + wide * 2.0) * 0.5;
+    return mix(mix(0.84, 1.3, smoothstep(0.32, 0.68, n)), 1.07, smoothstep(70.0, 320.0, away));
+}
+
+// The country under the horizon, far below in the mist: what surrounds the map fades to it.
+fn beneath(style: Style, way: vec3<f32>) -> vec3<f32> {
+    let mist = air(style, way);
+    if (style.horizon.x <= 0.0) {
+        return mist;
+    }
+    let p = view.world_position.xz + way.xz / max(-way.y, 0.02) * 700.0;
+    let wide = value_noise(p / 900.0 + 5.0);
+    let banks = wide * 0.55 + value_noise(turned(p) / 330.0 + wide * 2.0) * 0.3 + value_noise(p / 120.0) * 0.15;
+    var land = mix(style.grass_shadow.rgb, style.grass_a.rgb, 0.4);
+    land = mix(land, style.snow_shadow.rgb, style.horizon.z);
+    land = mix(land, style.water.rgb, style.horizon.y);
+    let clear = smoothstep(0.62, 0.4, banks) * 0.3 * smoothstep(0.02, 0.3, -way.y);
+    let bright = mix(mist, vec3<f32>(1.0), 0.22 * smoothstep(0.5, 0.72, banks) * smoothstep(0.0, 0.2, -way.y));
+    return mix(bright, land, clear);
+}
+
+// Every bump of a far hill has its own border between sun and shade: too sharp, they
+// are specks.
+fn far_blur(away: f32) -> f32 {
+    return mix(1.0, 4.0, smoothstep(80.0, 500.0, away));
 }
 
 fn grass_color(style: Style, light: Light, jitter: f32, variation: f32) -> vec3<f32> {
@@ -148,5 +258,6 @@ fn dirt_color(style: Style, light: Light, jitter: f32, variation: f32) -> vec3<f
 
 fn apply_haze(style: Style, color: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
     let d = distance(position, view.world_position);
-    return mix(color, style.haze.rgb, smoothstep(style.extent.z, style.extent.w, d));
+    let far = air(style, (position - view.world_position) / max(d, 1e-3));
+    return mix(color, far, smoothstep(style.extent.z, style.extent.w, d));
 }

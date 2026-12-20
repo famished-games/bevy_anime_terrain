@@ -909,7 +909,8 @@ impl RoadMap {
             // Never on another road, nor on the other leg of a hairpin.
             for (on, knot) in on.iter_mut().zip(knots) {
                 let gap = profile.rail_gap();
-                *on &= self.distance(beside(knot, gap)) > gap - side.width - 0.15;
+                // Slow: only where there would be a rail.
+                *on = *on && self.distance(beside(knot, gap)) > gap - side.width - 0.15;
             }
             flip_short(&mut on, true, SHORTEST, true);
             let mut i = 0;
@@ -1028,6 +1029,9 @@ impl RoadMap {
                     continue;
                 }
                 let (u, c, d) = ends(*other);
+                if u == t {
+                    continue;
+                }
                 let apart = |a, b, c, d| (side(a, b, c) > 0.0) != (side(a, b, d) > 0.0);
                 // A road may go on from the end of another.
                 let tips = |t: u32| {
@@ -1040,7 +1044,7 @@ impl RoadMap {
                         .any(|q| p.distance(*q) < 0.01 && p.distance(a).min(p.distance(b)) < 0.01)
                 });
                 let cross = !follow && apart(a, b, c, d) && apart(c, d, a, b);
-                if u != t && cross && seen.insert((t, u)) {
+                if cross && seen.insert((t, u)) {
                     crossings.push(a);
                 }
             }
@@ -1257,6 +1261,9 @@ impl Place {
     }
 }
 
+/// How far past the end of a junction the edges of two roads can meet, in metres.
+const FAR_TIP: f32 = 12.0;
+
 /// The edge from one arm to the next one on its right. `alone` if they are the same.
 fn corner(node: &Node, a: &Arm, b: &Arm, alone: bool) -> Vec<EdgePoint> {
     let (u, v, c) = (a.direction, b.direction, node.center);
@@ -1279,19 +1286,24 @@ fn corner(node: &Node, a: &Arm, b: &Arm, alone: bool) -> Vec<EdgePoint> {
             // Where the two edges would meet without a rounded corner.
             let (from, to) = (c + right_of(u) * half_a, c - right_of(v) * half_b);
             let tip = from + u * ((to - from).perp_dot(v) / u.perp_dot(v));
-            let room = (start - tip).dot(u).min((end - tip).dot(v)).max(0.01);
-            let radius = a.profile.corner_radius.max(b.profile.corner_radius);
-            let cut = (radius / (gap * 0.5).tan()).min(room);
-            // As close as possible to an arc of a circle.
-            let sweep = TAU * 0.5 - gap;
-            let handle = cut * (1.0 - 4.0 / 3.0 * (sweep * 0.25).tan() / (sweep * 0.5).tan());
-            path.push(tip + u * cut);
-            path.extend(curve(
-                tip + u * cut,
-                tip + u * handle,
-                tip + v * handle,
-                tip + v * cut,
-            ));
+            let room = (start - tip).dot(u).min((end - tip).dot(v));
+            // The edges of two roads that leave almost together meet far away, or never:
+            // there is no corner between them.
+            if (-FAR_TIP..node.reach + 5.0 * FAR_TIP).contains(&room) {
+                let room = room.max(0.01);
+                let radius = a.profile.corner_radius.max(b.profile.corner_radius);
+                let cut = (radius / (gap * 0.5).tan()).min(room);
+                // As close as possible to an arc of a circle.
+                let sweep = TAU * 0.5 - gap;
+                let handle = cut * (1.0 - 4.0 / 3.0 * (sweep * 0.25).tan() / (sweep * 0.5).tan());
+                path.push(tip + u * cut);
+                path.extend(curve(
+                    tip + u * cut,
+                    tip + u * handle,
+                    tip + v * handle,
+                    tip + v * cut,
+                ));
+            }
         }
         NodeKind::Roundabout { radius } | NodeKind::Circle { radius } => {
             // Smaller entries if the arms are close to each other.
@@ -1547,6 +1559,32 @@ pub(crate) mod tests {
         assert!(map.surface(ring.center + Vec2::splat(8.0)).is_some());
         assert!(map.shape(ring.center, -20.0, 0.5) > ring.height);
         assert_eq!(map.shape(Vec2::new(90.0, 90.0), 12.5, 0.5), 12.5);
+    }
+
+    #[test]
+    fn roads_leaving_together_make_a_small_junction() {
+        // The edges used to meet kilometres away: the mesh took all the memory.
+        for angle in [0.0, 1e-7, 1e-5, 1e-3, 0.02, 0.1, 0.3] {
+            let arm = |direction: Vec2| Arm {
+                direction,
+                profile: RoadProfile::country(),
+            };
+            let arms = vec![arm(Vec2::X), arm(Vec2::from_angle(angle)), arm(Vec2::NEG_X)];
+            let node = Node {
+                kind: NodeKind::Junction,
+                center: Vec2::ZERO,
+                reach: 20.0,
+                arms: arms.iter().map(|arm| arm.direction).collect(),
+            };
+            let place = Place::new(&node, arms, 0.0).unwrap();
+            let edges: Vec<_> = place.corners.iter().flatten().collect();
+            assert!(edges.len() < 500, "{angle}: {} points", edges.len());
+            let far = edges.iter().map(|edge| edge.p.length()).fold(0.0, f32::max);
+            assert!(
+                far < 60.0 && edges.iter().all(|edge| edge.p.is_finite()),
+                "{angle}: {far} m"
+            );
+        }
     }
 
     #[test]

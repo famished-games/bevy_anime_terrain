@@ -1,7 +1,7 @@
 // Places the plants of a chunk, and keeps those the camera can see.
 
-import package::shaders::common::wind_wave;
-import package::shaders::plant_field::{Field, Plant};
+import package::shaders::common::{meadow, value_noise, wind_wave};
+import package::shaders::plant_field::{Field, Plant, TREE};
 
 // Mirrors `Job` in plants.rs.
 struct Job {
@@ -131,9 +131,15 @@ fn cull(
     if (cover < 0.3 || home <= 0.0) {
         return;
     }
-    let size = cover * (1.0 + (random(index, 2u, seed) * 2.0 - 1.0) * layer.scatter.y);
+    var size = cover * (1.0 + (random(index, 2u, seed) * 2.0 - 1.0) * layer.scatter.y);
+    var slim = 1.0;
+    if (layer.habitat.w > TREE) {
+        // Old and young parts of a forest, slender and broad trees.
+        size *= mix(0.72, 1.22, smoothstep(0.2, 0.8, value_noise(local.xz / 42.0 + 8.0)));
+        slim = mix(0.82, 1.16, random(index, 5u, seed));
+    }
     let grown = home * size * kept;
-    let width = layer.shape.y * grown * min(inverseSqrt(density), 2.5);
+    let width = layer.shape.y * grown * slim * min(inverseSqrt(density), 2.5);
     let height = layer.shape.x * grown;
 
     // The wind can lay a plant flat, hence its height on all sides.
@@ -155,8 +161,9 @@ fn cull(
     plant.width = width;
     plant.height = height;
     plant.yaw = random(index, 3u, seed) * 6.2831853;
-    let wave = wind_wave(field.style, plant.position.xz, layer.clock.x);
-    plant.look = pack4x8unorm(vec4<f32>(map.gba, wave));
+    let wave = wind_wave(field.style, plant.position.xz, layer.clock.x, d);
+    let green = meadow(map.g, plant.position.xz, d);
+    plant.look = pack4x8unorm(vec4<f32>(green, map.ba, wave));
 
     let slot = atomicAdd(&draws[15u + job.level], 1u);
     if (slot % field.bunches[job.level] == 0u) {

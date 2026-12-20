@@ -23,7 +23,8 @@ pub fn noise(p: Vec2, seed: u32) -> f32 {
     let c = cell.as_ivec2();
     let corner = |dx: i32, dy: i32| {
         let o = IVec2::new(dx, dy);
-        let angle = random(c.x + dx, c.y + dy, seed) * std::f32::consts::TAU;
+        let angle =
+            random(c.x.wrapping_add(dx), c.y.wrapping_add(dy), seed) * std::f32::consts::TAU;
         Vec2::from_angle(angle).dot(f - o.as_vec2())
     };
     let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
@@ -39,7 +40,8 @@ pub(crate) fn noise_slope(p: Vec2, seed: u32) -> (f32, Vec2) {
     let c = cell.as_ivec2();
     // Slope of each corner, and its height at `p`.
     let corner = |dx: i32, dy: i32| {
-        let angle = random(c.x + dx, c.y + dy, seed) * std::f32::consts::TAU;
+        let angle =
+            random(c.x.wrapping_add(dx), c.y.wrapping_add(dy), seed) * std::f32::consts::TAU;
         let slope = Vec2::from_angle(angle);
         (slope, slope.dot(f - IVec2::new(dx, dy).as_vec2()))
     };

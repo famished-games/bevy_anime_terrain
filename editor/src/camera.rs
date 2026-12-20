@@ -9,7 +9,7 @@ use bevy::{
     light::CascadeShadowConfigBuilder,
     prelude::*,
 };
-use bevy_anime_terrain::TerrainData;
+use bevy_anime_terrain::{StyledSun, StyledView, TerrainData};
 
 use crate::{document::Document, tools::Editor};
 
@@ -189,23 +189,6 @@ impl Rig {
     }
 }
 
-/// Position of the sun, only for the editor: games have their own light.
-#[derive(Resource)]
-pub struct Sun {
-    /// In degrees.
-    pub around: f32,
-    pub height: f32,
-}
-
-impl Default for Sun {
-    fn default() -> Self {
-        Self {
-            around: -60.0,
-            height: 42.0,
-        }
-    }
-}
-
 pub fn setup(mut commands: Commands, document: Res<Document>) {
     commands.spawn((
         DirectionalLight {
@@ -218,6 +201,7 @@ pub fn setup(mut commands: Commands, document: Res<Document>) {
             ..default()
         }
         .build(),
+        StyledSun,
     ));
     commands.spawn((
         Camera3d::default(),
@@ -226,6 +210,7 @@ pub fn setup(mut commands: Commands, document: Res<Document>) {
             ..default()
         }),
         Tonemapping::Linear,
+        StyledView::default(),
         Exposure::default(),
         AmbientLight {
             brightness: 900.0,
@@ -233,13 +218,6 @@ pub fn setup(mut commands: Commands, document: Res<Document>) {
         },
         Rig::over(document.map.terrain.size),
     ));
-}
-
-pub fn place_sun(sun: Res<Sun>, mut light: Single<&mut Transform, With<DirectionalLight>>) {
-    if sun.is_changed() {
-        let (around, height) = (sun.around.to_radians(), sun.height.to_radians());
-        **light = Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, around, -height, 0.0));
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

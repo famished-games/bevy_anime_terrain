@@ -51,6 +51,20 @@ pub struct AnimeTerrainStyle {
     /// How much darker the root of a blade is than its tip.
     pub root_darkening: f32,
 
+    /// Where the sun is, in degrees: around, then above the horizon. For a
+    /// [`StyledSun`](crate::StyledSun).
+    pub sun: Vec2,
+    /// How golden the light gets as the sun goes down: 0 for a sun that stays white.
+    pub warmth: f32,
+    /// How much light of the sky gets into the shadows: 0 for plain dark tones.
+    pub shade_light: f32,
+    /// How much the grass and the leaves let the sun through, seen against it.
+    pub backlight: f32,
+    /// Halo around what is bright, for a [`StyledView`](crate::StyledView).
+    pub glow: f32,
+    /// Rays of the sun between what hides it, for a [`StyledView`](crate::StyledView).
+    pub rays: f32,
+
     /// Direction the wind blows to, on the XZ plane.
     pub wind_direction: Vec2,
     /// Sideways bend of a tip, as a fraction of the blade height.
@@ -77,6 +91,9 @@ pub struct AnimeTerrainStyle {
     pub horizon: Horizon,
     /// How high it stands: 1 as painted.
     pub horizon_height: f32,
+    /// Whether the ground goes on beyond the map, down to the mist. Only to be looked at,
+    /// and only if there is a horizon and no sea.
+    pub surroundings: bool,
 }
 
 impl Default for AnimeTerrainStyle {
@@ -122,6 +139,12 @@ impl AnimeTerrainStyle {
             softness: 0.07,
             brush: 0.16,
             root_darkening: 0.22,
+            sun: Vec2::new(-60.0, 42.0),
+            warmth: 1.0,
+            shade_light: 0.5,
+            backlight: 0.6,
+            glow: 0.4,
+            rays: 0.6,
             wind_direction: Vec2::new(1.0, 0.35),
             wind_strength: 0.45,
             wind_speed: 5.0,
@@ -134,6 +157,7 @@ impl AnimeTerrainStyle {
             clouds: 0.5,
             horizon: Horizon::Hills,
             horizon_height: 1.0,
+            surroundings: true,
         }
     }
 
@@ -189,6 +213,10 @@ impl AnimeTerrainStyle {
             road_lines: Color::srgb_u8(0xB4, 0xAE, 0x9E),
             wetness: 0.8,
             water: Color::srgb_u8(0x3A, 0x3C, 0x38),
+            warmth: 0.3,
+            shade_light: 0.15,
+            backlight: 0.1,
+            rays: 0.2,
             wind_speed: 7.0,
             haze: Color::srgb_u8(0x8E, 0x88, 0x7C),
             haze_range: Vec2::new(8.0, 95.0),

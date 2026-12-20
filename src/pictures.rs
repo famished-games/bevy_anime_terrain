@@ -305,14 +305,15 @@ pub fn draw_plant(
         let color = if painted && t.look[2] > 0.3 * cover {
             // `foliage` in plant.wesl.
             let tone = 0.5 + (t.look[2] / cover - 0.86) * 1.5;
-            let v = normal.dot(sun) * 0.5 + 0.5 + (tone - 0.5) * 0.42;
+            let v = normal.dot(sun) * 0.5 + 0.5 + (tone - 0.5) * 0.6;
             let sky = 0.82 + 0.3 * step(-0.5, 0.7, normal.y);
-            let dark = color * Vec3::new(0.36, 0.52, 0.6) * sky * (0.8 + 0.3 * tone);
+            let deep = 0.72 + 0.28 * step(0.16, 0.2, v);
+            let dark = color * Vec3::new(0.27, 0.47, 0.56) * sky * deep;
             let middle =
-                Vec3::new(0.66, 0.78, 0.76).lerp(Vec3::new(0.96, 0.98, 0.9), step(0.52, 0.58, v));
+                Vec3::new(0.58, 0.76, 0.74).lerp(Vec3::new(0.96, 0.98, 0.9), step(0.54, 0.58, v));
             let bright = color * Vec3::new(1.16, 1.12, 0.96) + Vec3::new(0.035, 0.035, 0.0);
-            dark.lerp(color * middle, step(0.36, 0.42, v))
-                .lerp(bright, step(0.78, 0.84, v))
+            dark.lerp(color * middle, step(0.37, 0.41, v))
+                .lerp(bright, step(0.77, 0.81, v))
         } else {
             color * Vec3::new(0.55, 0.6, 0.75).lerp(Vec3::ONE, step(0.05, 0.25, normal.dot(sun)))
         };

@@ -374,7 +374,7 @@ impl TreeDesign {
         let room = Vec3::new(self.width * 0.5, tall * 1.1, self.width * 0.5);
         let normal = |p: Vec3, out: Vec3| {
             let whole = ((p - middle) / room).clamp_length_max(1.0);
-            whole * 0.75 + out * 0.5 + Vec3::Y * 0.12
+            whole * 0.55 + out * 0.75 + Vec3::Y * 0.1
         };
         let (points, faces) = ball(false);
         // Without leaves, balls are all there is to see.
@@ -416,7 +416,9 @@ impl TreeDesign {
                     clump.radius * 0.72
                 };
                 let depth = ((at - middle) / room).length().min(1.0);
-                let tone = 0.3 + depth * 0.22 + y * 0.06 + dice.between(-0.1, 0.1);
+                // Dark under the crown and in its hollows.
+                let high = ((at.y - middle.y) / room.y).clamp(-1.0, 1.0);
+                let tone = 0.3 + depth * 0.2 + y * 0.1 + high * 0.1 + dice.between(-0.07, 0.07);
                 let picture = (dice.roll() * 4.0) as u32 % 4;
                 to.card(
                     at,

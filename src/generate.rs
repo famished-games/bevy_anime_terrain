@@ -29,6 +29,7 @@ use crate::{
     roads::RoadMap,
     site::{LayerCover, Site, Window, far_cover, in_parallel, layer_seed},
     sky::{self, SkyMaterial},
+    surroundings::{self, Surroundings},
     upload::{MapUpdate, MapUpdates},
 };
 
@@ -199,6 +200,7 @@ struct Complete {
     surfaces: Image,
     heights: Image,
     tiles: Vec<(GroundTile, Mesh)>,
+    surroundings: Option<Mesh>,
     grid: PlantGrid,
 }
 
@@ -233,6 +235,9 @@ pub(crate) fn start_builds(
             commands.entity(entity).remove::<Pending>();
             continue;
         }
+        let mut terrain = terrain.clone();
+        terrain.repair();
+        let terrain = &terrain;
         let changes = assets.map_or_else(Changes::all, |assets| {
             Changes::between(&assets.built, terrain)
         });
@@ -303,6 +308,8 @@ pub(crate) fn finish_builds(
     mut building: InProgress,
     generated: Query<(), With<Generated>>,
     mut tiles: Query<&mut GroundTile>,
+    mut around: Query<&mut Surroundings>,
+    time: Res<Time>,
     mut layers: Query<&mut PlantLayer>,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -334,6 +341,7 @@ pub(crate) fn finish_builds(
             surfaces,
             heights,
             tiles,
+            surroundings,
             grid,
         }) = complete
         {
@@ -375,6 +383,16 @@ pub(crate) fn finish_builds(
                     NoFrustumCulling,
                     NotShadowCaster,
                 ));
+                if let Some(mesh) = surroundings {
+                    parent.spawn((
+                        Generated,
+                        Surroundings::default(),
+                        Mesh3d(meshes.add(mesh)),
+                        MeshMaterial3d(ground.clone()),
+                        surroundings::visibility(style),
+                        NotShadowCaster,
+                    ));
+                }
                 if let Some(level) = data.water_level {
                     parent.spawn((
                         Generated,
@@ -410,6 +428,11 @@ pub(crate) fn finish_builds(
             let mut touched: Vec<Entity> = Vec::new();
             for patch in &patches {
                 apply_patch(data, assets, patch);
+                for child in children.into_iter().flatten() {
+                    if let Ok(mut around) = around.get_mut(*child) {
+                        around.touch(patch.window.vertices, data, time.elapsed_secs());
+                    }
+                }
                 touched.extend(children.into_iter().flatten().filter(|child| {
                     tiles
                         .get(**child)
@@ -567,7 +590,7 @@ fn plant_layer(
     let chunk_area = (data.size / grid.count.as_vec2()).element_product();
     let count = ((layer.density * chunk_area).round() as u32).clamp(1, 1 << 16);
     // Room for the widest, tallest, most bent plant.
-    let up = near.height * layer.height * (1.0 + layer.size_variation);
+    let up = near.height * layer.height * (1.0 + layer.size_variation) * 1.25;
     let side = near.radius * layer.width * (1.0 + layer.size_variation) * 2.5 + up * 1.5;
     let seed = layer_seed(terrain, index);
     Some(PlantLayer {
@@ -641,8 +664,15 @@ pub(crate) fn apply_painting(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_style(
-    terrains: Query<(Ref<AnimeTerrainStyle>, &TerrainData, &TerrainAssets)>,
+    terrains: Query<(
+        Ref<AnimeTerrainStyle>,
+        &TerrainData,
+        &TerrainAssets,
+        &Children,
+    )>,
+    mut around: Query<&mut Visibility, With<Surroundings>>,
     view: Res<TerrainView>,
     mut ground_materials: ResMut<Assets<GroundMaterial>>,
     mut road_materials: ResMut<Assets<RoadMaterial>>,
@@ -650,9 +680,14 @@ pub(crate) fn apply_style(
     mut layers: Query<&mut PlantLayer>,
     art: Res<TerrainArt>,
 ) {
-    for (style, data, assets) in &terrains {
+    for (style, data, assets, children) in &terrains {
         if !style.is_changed() && !view.is_changed() {
             continue;
+        }
+        for child in children {
+            if let Ok(mut visibility) = around.get_mut(*child) {
+                *visibility = surroundings::visibility(&style);
+            }
         }
         let uniform = StyleUniform::new(&style, data, *view);
         if let Some(mut material) = ground_materials.get_mut(&assets.ground) {
@@ -832,6 +867,8 @@ fn complete(site: &Site, terrain: &AnimeTerrain) -> Complete {
         surfaces: texture(data.resolution, surfaces, TextureFormat::Rgba8Unorm),
         heights: texture(data.cells + 1, heights, TextureFormat::R32Float),
         tiles,
+        // Nothing goes on beyond a sea.
+        surroundings: (!data.sea).then(|| surroundings::mesh(&data)),
         grid: PlantGrid {
             count,
             heights: ranges,
@@ -903,6 +940,9 @@ fn texture(size: UVec2, texels: Vec<u8>, format: TextureFormat) -> Image {
     });
     image
 }
+
+#[cfg(test)]
+mod fuzz;
 
 #[cfg(test)]
 mod tests {

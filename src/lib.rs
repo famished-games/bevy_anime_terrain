@@ -25,17 +25,20 @@ mod ground;
 mod horizon;
 mod inspect;
 mod landforms;
+mod light;
 mod material;
 mod noise;
 mod pictures;
 mod plants;
 mod props;
+mod repair;
 mod road_mesh;
 mod road_plan;
 mod roads;
 mod site;
 mod sky;
 mod style;
+mod surroundings;
 mod trees;
 mod upload;
 
@@ -54,6 +57,7 @@ pub use file::{TerrainFile, TerrainFileError, TerrainScene};
 pub use horizon::Horizon;
 pub use inspect::TerrainView;
 pub use landforms::{Landform, LandformKind};
+pub use light::{StyledSun, StyledView};
 pub use material::GroundMaterial;
 pub use noise::{fbm, noise};
 pub use pictures::draw_plant;
@@ -68,8 +72,8 @@ pub mod prelude {
     pub use crate::{
         AnimeTerrain, AnimeTerrainPlugin, AnimeTerrainStyle, CenterLine, GrassSource, GuardRails,
         Habitat, HeightSource, Horizon, Landform, LandformKind, PlantMesh, Prop, RoadEnd,
-        RoadNetwork, RoadPlan, RoadProfile, ScatterLayer, Shading, Surface, SurfaceRules,
-        TerrainData, TerrainFile, TerrainScene, TerrainView, TreeDesign,
+        RoadNetwork, RoadPlan, RoadProfile, ScatterLayer, Shading, StyledSun, StyledView, Surface,
+        SurfaceRules, TerrainData, TerrainFile, TerrainScene, TerrainView, TreeDesign,
     };
 }
 
@@ -87,6 +91,7 @@ impl Plugin for AnimeTerrainPlugin {
         embedded_asset!(app, "shaders/plant.wesl");
         embedded_asset!(app, "shaders/plant_shadow.wesl");
         embedded_asset!(app, "shaders/sky.wesl");
+        embedded_asset!(app, "shaders/rays.wesl");
         embedded_asset!(app, "meshes/grass.glb");
         embedded_asset!(app, "meshes/grass_far.glb");
         embedded_asset!(app, "meshes/flower.glb");
@@ -110,6 +115,7 @@ impl Plugin for AnimeTerrainPlugin {
             MaterialPlugin::<sky::SkyMaterial>::default(),
             MaterialPlugin::<inspect::InspectMaterial>::default(),
             cull::plugin,
+            light::plugin,
             upload::plugin,
         ))
         .init_resource::<BuiltinPlants>()
@@ -133,6 +139,7 @@ impl Plugin for AnimeTerrainPlugin {
                     props::place_props,
                 ),
                 ground::refine_ground,
+                surroundings::refresh,
             )
                 .chain()
                 .before(TransformSystems::Propagate),

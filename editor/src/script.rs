@@ -6,7 +6,7 @@
 //!
 //! One command per line: `wait frames`, `move x y`, `glide x y frames`, `down`, `up`,
 //! `click x y`, `key Enter`, `hold ShiftLeft`, `release ShiftLeft`, `ctrl z`,
-//! `view x y z distance yaw pitch`, `save path`, `open path`, `shot path`, `gpu name`, `clouds amount`, `horizon index`, `quit`.
+//! `view x y z distance yaw pitch`, `save path`, `open path`, `shot path`, `gpu name`, `sun around height`, `clouds amount`, `horizon index`, `quit`.
 
 use std::{collections::VecDeque, path::PathBuf};
 
@@ -227,6 +227,8 @@ fn play(
             info!("gpu {}: {total:.2} ms = {}", words[1], list.join(", "));
         }
         "radius" => editor.radius = number(1),
+        // Around, then height.
+        "sun" => document.map.style.sun = Vec2::new(number(1), number(2)),
         "clouds" => document.map.style.clouds = number(1),
         "horizon" => {
             document.map.style.horizon = bevy_anime_terrain::Horizon::ALL[number(1) as usize];

@@ -408,23 +408,46 @@ pub(crate) fn leaves() -> &'static Painting {
                 }
             };
             if i < BUNCHES {
-                const LEAVES: u32 = 110;
-                for k in 0..LEAVES {
-                    // The last ones, on top, are near the middle and the brightest.
-                    let t = k as f32 / LEAVES as f32;
-                    let out = Vec2::from_angle(dice.roll() * TAU);
-                    let stem = out * mix(0.7, 0.0, t) * dice.between(0.6, 1.05);
-                    // Those of the middle lie any way, not to leave a hole there.
-                    let way = out * mix(1.0, 0.2, t * t)
-                        + Vec2::new(dice.between(-0.9, 0.9), dice.between(-0.6, 1.0));
-                    let tone = 0.22 + t * 0.5 + dice.between(-0.14, 0.2) - stem.y * 0.18;
-                    leaf(
-                        stem,
-                        way,
-                        dice.between(0.2, 0.31),
-                        dice.between(0.055, 0.085),
-                        tone,
-                    );
+                // Puffs made of round dabs, as foliage is painted in anime backgrounds. The
+                // dabs at the top of a puff come last, and are the lightest: the light part
+                // has a scalloped border.
+                let mut dab = |at: Vec2, radius: f32, tone: f32| {
+                    let (at, radius) = (corner + (at + 1.0) * half, radius * half);
+                    let low = (at - radius - 1.0).max(corner + 2.0);
+                    let high = (at + radius + 1.0).min(corner + CELL as f32 - 3.0);
+                    for y in low.y as usize..=high.y.max(0.0) as usize {
+                        for x in low.x as usize..=high.x.max(0.0) as usize {
+                            let p = Vec2::new(x as f32, y as f32) + 0.5 - at;
+                            let cover = (radius - p.length() + 0.5).clamp(0.0, 1.0);
+                            if cover > 0.0 {
+                                let texel = &mut texels[y * width + x];
+                                texel[0] = if texel[1] < 0.5 {
+                                    tone
+                                } else {
+                                    mix(texel[0], tone, cover)
+                                };
+                                texel[1] = texel[1].max(cover);
+                            }
+                        }
+                    }
+                };
+                const PUFFS: u32 = 17;
+                const DABS: u32 = 26;
+                for k in 0..PUFFS {
+                    // The last ones, on top, are near the middle.
+                    let t = k as f32 / (PUFFS - 1) as f32;
+                    let way = Vec2::from_angle(k as f32 * 2.399_963 + dice.between(-0.3, 0.3));
+                    let center = way * mix(0.6, 0.05, t) * dice.between(0.8, 1.08);
+                    let size = dice.between(0.24, 0.33);
+                    let base = 0.4 + t * 0.12 - center.y * 0.2 + dice.between(-0.08, 0.08);
+                    for m in 0..DABS {
+                        // From the bottom to the top of the puff.
+                        let up = m as f32 / (DABS - 1) as f32 * 2.0 - 1.0;
+                        let flat = (1.0 - up * up).sqrt();
+                        let at = Vec2::new(dice.between(-1.0, 1.0) * flat, -up) * size * 0.8;
+                        let tone = base + up * 0.3 + dice.between(-0.07, 0.07);
+                        dab(center + at, size * dice.between(0.26, 0.42), tone);
+                    }
                 }
             } else {
                 // Twigs hanging from the top, each with its needles.
@@ -461,8 +484,12 @@ pub(crate) fn leaves() -> &'static Painting {
 /// Summer clouds standing on the horizon: heaps of balls with a flat bottom.
 fn clouds() -> Painting {
     const WIDTH: usize = 2048;
-    const HEIGHT: usize = 512;
-    let mut texels = vec![[0.0_f32; 4]; WIDTH * HEIGHT];
+    const ROWS: usize = 512;
+    // Pixels of the sky are not square: 360 degrees by 54, see `CLOUDS_TOP` in sky.wesl.
+    // Everything below is in pixels of the width.
+    const SQUARE: f32 = 1.65;
+    const HEIGHT: f32 = ROWS as f32 / SQUARE;
+    let mut texels = vec![[0.0_f32; 4]; WIDTH * ROWS];
     let mut dice = Dice::new(3, 70);
     const CLOUDS: usize = 34;
     for k in 0..CLOUDS {
@@ -476,45 +503,77 @@ fn clouds() -> Painting {
         let middle = place / count as f32 * WIDTH as f32;
         // In pixels, from the bottom.
         let (wide, base) = if near {
-            (dice.between(90.0, 210.0), dice.between(55.0, 250.0))
+            (dice.between(90.0, 210.0), dice.between(32.0, 150.0))
         } else {
-            (dice.between(45.0, 120.0), dice.between(6.0, 50.0))
+            (dice.between(45.0, 120.0), dice.between(4.0, 30.0))
         };
-        let tall = wide * dice.between(0.45, 0.8);
+        // Some tower above the others.
+        let tower = near && i.is_multiple_of(3);
+        let base = if tower { base.min(50.0) } else { base };
+        let tall = wide
+            * if tower {
+                dice.between(0.95, 1.25)
+            } else {
+                dice.between(0.5, 0.8)
+            };
+        let tall = tall.min(HEIGHT * 0.94 - base);
         let peak = dice.between(-0.4, 0.4);
-        // Large balls behind, smaller and smaller ones in front.
-        let balls = if near { 260 } else { 110 };
-        for k in 0..balls {
-            let part = k as f32 / balls as f32;
+        // Buds grow on buds, as on a cauliflower: each ball carries smaller ones, and faces
+        // the way its parent does there.
+        let mut balls: Vec<(Vec2, f32, Vec2)> = Vec::new();
+        let first = if near { 20 } else { 10 };
+        for _ in 0..first {
             let t = dice.between(-1.0, 1.0);
             // Higher around the peak, with steps.
             let top = (1.0 - ((t - peak) / (1.0 + peak.abs())).abs().powf(1.5)).max(0.0);
             let top = top * (0.72 + 0.28 * (t * 9.0 + peak * 20.0).sin());
-            let size = wide * mix(0.24, 0.045, part.sqrt()) * dice.between(0.7, 1.2);
+            let size = wide * dice.between(0.14, 0.26);
             let up = dice.roll().sqrt() * (tall * top - size * 0.6).max(0.0);
-            let center = Vec2::new(middle + t * (wide - size), HEIGHT as f32 - base - up);
+            let x = middle + t * (wide - size);
+            let center = Vec2::new(x, HEIGHT - base - up);
+            balls.push((center, size, Vec2::ZERO));
+        }
+        let mut parents = 0..first;
+        for each in if near { [8, 4] } else { [6, 2] } {
+            let start = balls.len();
+            for parent in parents {
+                let (center, size, lean) = balls[parent];
+                let turn = dice.roll() * TAU;
+                for k in 0..each {
+                    let around = turn + (k as f32 + dice.between(-0.3, 0.3)) / each as f32 * TAU;
+                    let out = Vec2::from_angle(around) * dice.between(0.45, 0.95);
+                    let smaller = size * dice.between(0.34, 0.6);
+                    balls.push((center + out * size, smaller, lean * 0.6 + out * 0.6));
+                }
+            }
+            parents = start..balls.len();
+        }
+        // Each mass of the cloud hides those behind it, which stand higher.
+        balls.sort_by(|a, b| (a.0.y - a.1 * 0.5).total_cmp(&(b.0.y - b.1 * 0.5)));
+        for (center, size, lean) in balls {
             let reach = size.ceil() as i32 + 1;
-            for dy in -reach..=reach {
+            let rows = (size * SQUARE).ceil() as i32 + 1;
+            let middle_row = (center.y * SQUARE).floor() as i32;
+            for row in (middle_row - rows).max(0)..=(middle_row + rows).min(ROWS as i32 - 1) {
                 for dx in -reach..=reach {
-                    let p = Vec2::new(center.x.floor() + dx as f32, center.y.floor() + dy as f32);
+                    let p = Vec2::new(center.x.floor() + dx as f32, (row as f32 + 0.5) / SQUARE);
                     let n = (p - center) / size;
                     // The bottom is flat, with a few waves.
-                    let floor =
-                        HEIGHT as f32 - base + (p.x * 0.07).sin() * 2.0 + (p.x * 0.19).sin();
+                    let floor = HEIGHT - base + (p.x * 0.07).sin() * 2.0 + (p.x * 0.19).sin();
                     let cover = ((1.0 - n.length()) * size * 0.8).clamp(0.0, 1.0)
-                        * smooth(floor + 2.0, floor - 5.0, p.y);
-                    if cover <= 0.0 || p.y < 0.0 || p.y >= HEIGHT as f32 {
+                        * smooth(floor + 2.0, floor - tall * 0.16, p.y);
+                    if cover <= 0.0 {
                         continue;
                     }
                     let x = (p.x as i32).rem_euclid(WIDTH as i32) as usize;
-                    let texel = &mut texels[p.y as usize * WIDTH + x];
+                    let texel = &mut texels[row as usize * WIDTH + x];
                     // The ball, on the side of the whole heap.
                     let heap = Vec2::new((p.x - middle) / wide, (p.y - floor) / tall * 1.8 + 0.7);
-                    let side = n * 0.5 + heap * 0.45;
+                    let side = n * 0.42 + lean * 0.55 + heap * 0.28;
                     let new =
                         [side.x * 0.5 + 0.5, 0.5 - side.y * 0.5, rank].map(|v| v.clamp(0.0, 1.0));
                     // Sharp against the sky and at the top, melting into the others below.
-                    let blend = if n.y < 0.2 { 0.16 } else { 0.8 };
+                    let blend = if n.y < 0.2 { 0.12 } else { 0.75 };
                     let inner = cover * smooth(0.0, blend, 1.0 - n.length());
                     let alpha = texel[3].max(cover);
                     let was = texel[3];

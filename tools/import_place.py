@@ -41,6 +41,10 @@ TRACKS = {"track", "service"}
 # See `TreeDesign`.
 SPRUCE = ("Design((crown: Cone, height: 9.5, trunk: 0.9, trunk_radius: 0.18, lean: 0.1, width: 4.2, "
           "widest: 0.4, clumps: 8, clump_size: 0.5, roughness: 0.35, leaves: 0.7, seed: 1))")
+LARCH = ("Design((crown: Round, height: 9.0, trunk: 1.3, trunk_radius: 0.17, lean: 0.35, width: 4.4, "
+         "widest: 0.25, clumps: 17, clump_size: 0.5, roughness: 0.4, leaves: 0.7, seed: 5))")
+DEAD = ("Design((crown: Bare, height: 7.0, trunk: 2.2, trunk_radius: 0.16, lean: 0.5, width: 2.6, "
+        "widest: 0.4, clumps: 9, clump_size: 0.5, roughness: 0.5, leaves: 0.0, seed: 3))")
 
 
 def fetch(url, cache):
@@ -482,6 +486,36 @@ def pack(cell, values, form):
     return f'(cell: {float(cell)}, data: "{text}")'
 
 
+def forest(woods):
+    """Shares a forest, as cells of 5 m, between spruces, larches and dead trees: larches stand
+    in groups, and where the trees get sparse."""
+    broad, fine = Noise(3), Noise(4)
+    spruces, larches, dead = {}, {}, {}
+    for (x, y), value in woods.items():
+        thick = max(value, 0) / 127
+        group = broad.at(x / 19, y / 19) + fine.at(x / 5, y / 5) * 0.35
+        share = max(ramp(0.05, 0.4, group), 0.75 * (1 - thick) * ramp(-0.45, 0.0, group))
+        for cells, part in ((spruces, thick * (1 - share * 0.9)), (larches, min(thick * 1.3, 1) * share),
+                            (dead, thick * ramp(0.1, 0.35, fine.at(x / 7 + 50, y / 7)))):
+            if part > 0.02:
+                cells[x, y] = int(part * 127)
+    return spruces, larches, dead
+
+
+def tree_layers(woods):
+    spruces, larches, dead = forest(woods)
+    rest = ("middle_from: Some({}), far_from: Some({}), size_variation: 0.4, coverage: 0.0, wind_response: {}, "
+            "full_density_distance: 40.0, max_distance: 1500.0, painted: {}")
+    return [
+        solid(SPRUCE, "Some(Picture)", "Grass", 0.03, 0.9, "name: \"Sapin\", "
+              + rest.format("40.0", "110.0", 0.06, pack(5.0, spruces, "b")), ("2E6B4A", "3A7C4E", "275C48")),
+        solid(LARCH, "Some(Picture)", "Grass", 0.024, 0.9, "name: \"Mélèze\", "
+              + rest.format("40.0", "110.0", 0.08, pack(5.0, larches, "b")), ("7FA33F", "93AE45", "6A963F")),
+        solid(DEAD, "Some(Picture)", "Grass", 0.0025, 0.9, "name: \"Arbre mort\", "
+              + rest.format("40.0", "90.0", 0.02, pack(5.0, dead, "b")), ("8C8378", "7A7268", "9A9184"), "8C8378"),
+    ]
+
+
 def color(text):
     r, g, b = (int(text[i:i + 2], 16) / 255 for i in (0, 2, 4))
     return f"Srgba((red: {r:.4f}, green: {g:.4f}, blue: {b:.4f}, alpha: 1.0))"
@@ -666,9 +700,7 @@ def main():
         f"(mesh: Flower, far_mesh: None, density: 1.8, height: 0.45, width: 0.45, coverage: 0.14, patch_size: 9.0, "
         f"tints: {colors('F4F4F0', 'FACB62', 'B58CE0')}, center: {color('F2B22E')}, wind_response: 0.5, "
         "max_distance: 120.0)",
-        solid(SPRUCE, "Some(Picture)", "Grass", 0.03, 0.9, "name: \"Sapin\", middle_from: Some(40.0), far_from: Some(110.0), size_variation: 0.4, coverage: 0.0, wind_response: 0.06, "
-              f"full_density_distance: 40.0, max_distance: 1500.0, painted: {pack(5.0, pines, 'b')}",
-              ("2E6B4A", "3A7C4E", "275C48")),
+        *tree_layers(pines),
         solid("Rock", "None", "Anywhere", 0.02, 1.1, "size_variation: 0.8, coverage: 0.4, patch_size: 30.0, "
               "wind_response: 0.0, max_distance: 350.0", ("A8A096", "989490", "B8AEA0")),
     ]

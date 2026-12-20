@@ -52,6 +52,7 @@ pub(crate) struct StyleUniform {
     sand_shadow: Vec4,
     sky: Vec4,
     horizon: Vec4,
+    light: Vec4,
 }
 
 pub(crate) fn linear(color: Color) -> Vec4 {
@@ -121,6 +122,12 @@ impl StyleUniform {
                 f32::from(s.horizon == Horizon::Islands),
                 f32::from(s.horizon == Horizon::SnowyMountains),
                 view as u32 as f32,
+            ),
+            light: Vec4::new(
+                s.lowness(),
+                s.shade_light,
+                s.backlight,
+                s.warmth.clamp(0.0, 1.0),
             ),
         }
     }

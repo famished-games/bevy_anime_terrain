@@ -17,6 +17,8 @@ use crate::data::smoothstep;
 
 /// Side of a tile, in cells.
 const TILE: i32 = 32;
+/// A small file can unpack to more than the memory of the computer.
+const MOST_BYTES: u64 = 1 << 31;
 const TILE_CELLS: usize = (TILE * TILE) as usize;
 
 /// Values over an endless plane, stored only where they are not zero.
@@ -148,10 +150,11 @@ impl<T: EditValue> EditGrid<T> {
 
     /// Where the given cells of a tile can be felt, once interpolated.
     fn area(&self, tile: (i32, i32), low: IVec2, high: IVec2) -> Rect {
-        let origin = IVec2::new(tile.0, tile.1) * TILE;
+        // Not in integers: a damaged file can hold the furthest tiles there are.
+        let origin = IVec2::new(tile.0, tile.1).as_vec2() * TILE as f32;
         Rect::from_corners(
-            (origin + low - 2).as_vec2() * self.cell,
-            (origin + high + 2).as_vec2() * self.cell,
+            (origin + (low - 2).as_vec2()) * self.cell,
+            (origin + (high + 2).as_vec2()) * self.cell,
         )
     }
 
@@ -178,10 +181,14 @@ impl<T: EditValue> EditGrid<T> {
         }
         let packed = STANDARD.decode(packed).map_err(|error| error.to_string())?;
         let mut bytes = Vec::new();
-        let mut decoder = flate2::read::DeflateDecoder::new(packed.as_slice());
+        let decoder = flate2::read::DeflateDecoder::new(packed.as_slice());
         decoder
+            .take(MOST_BYTES)
             .read_to_end(&mut bytes)
             .map_err(|error| error.to_string())?;
+        if bytes.len() as u64 == MOST_BYTES {
+            return Err("too many strokes".into());
+        }
         let size = 8 + TILE_CELLS * size_of::<T>();
         if bytes.len() % size != 0 {
             return Err("truncated strokes".into());
@@ -234,6 +241,16 @@ fn spline(x: f32) -> [f32; 3] {
 }
 
 impl EditGrid<f32> {
+    pub(crate) fn make_finite(&mut self) {
+        for tile in self.tiles.values_mut() {
+            if tile.iter().any(|value| !value.is_finite()) {
+                for value in Arc::make_mut(tile) {
+                    *value = if value.is_finite() { *value } else { 0.0 };
+                }
+            }
+        }
+    }
+
     /// Smoothly interpolated, without any visible crease.
     pub fn sample(&self, p: Vec2) -> f32 {
         if self.tiles.is_empty() {
@@ -246,7 +263,7 @@ impl EditGrid<f32> {
         let mut sum = 0.0;
         for (dy, wy) in (-1..=1).zip(wy) {
             for (dx, wx) in (-1..=1).zip(wx) {
-                sum += self.get(home + IVec2::new(dx, dy)) * wx * wy;
+                sum += self.get(home.wrapping_add(IVec2::new(dx, dy))) * wx * wy;
             }
         }
         sum
@@ -337,7 +354,7 @@ fn bilinear(g: Vec2, mut add: impl FnMut(IVec2, f32)) {
         (IVec2::Y, (1.0 - f.x) * f.y),
         (IVec2::ONE, f.x * f.y),
     ] {
-        add(home + d, weight);
+        add(home.wrapping_add(d), weight);
     }
 }
 

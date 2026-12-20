@@ -62,6 +62,8 @@ const OWN: u32 = 255u;
 const CARD: u32 = 230u;
 // Above, the smooth wood.
 const SMOOTH_LEAF: u32 = 210u;
+// Plants whose mesh is taller, in metres, are trees.
+const TREE: f32 = 2.5;
 
 // From the root of the plant, without wind.
 fn placed(plant: Plant, local: vec3<f32>) -> vec3<f32> {
@@ -75,15 +77,26 @@ fn placed(plant: Plant, local: vec3<f32>) -> vec3<f32> {
 }
 
 fn swayed(field: Field, plant: Plant, still: vec3<f32>, height: f32, wave: f32, time: f32) -> vec3<f32> {
-    let phase = plant.luck * 6.283 + plant.position.x * 1.7;
-    let flutter = sin(time * 6.0 + phase) * field.style.wind_detail.y;
+    // Each plant at its own pace: in step, they would draw stripes.
+    let phase = plant.luck * 6.283 + dot(plant.position.xz, vec2<f32>(1.7, 1.1));
+    let pace = 4.6 + 2.8 * fract(plant.luck * 13.7);
+    let flutter = sin(time * pace + phase) * field.style.wind_detail.y * (0.6 + 0.8 * wave);
+    let aside = sin(time * pace * 0.43 + phase * 1.7) * field.style.wind_detail.y * (0.4 + wave);
     // Trees are modelled at their real size, the others about one metre tall.
     let tall = max(field.layer.habitat.w, 1.0);
     let up = height / tall;
     let bend = (wave * field.style.wind.z + flutter) * field.layer.misc.y * up * up;
     var offset = still;
-    offset.x += field.style.wind.x * bend * plant.height * tall;
-    offset.z += field.style.wind.y * bend * plant.height * tall;
+    let wind = field.style.wind.xy;
+    let lean = (wind * bend + vec2<f32>(-wind.y, wind.x) * aside * field.layer.misc.y * up * up)
+        * plant.height * tall;
+    offset.x += lean.x;
+    offset.z += lean.y;
+    if (field.layer.habitat.w > TREE) {
+        // None stands quite straight.
+        let turn = plant.luck * 91.0;
+        offset += vec3<f32>(cos(turn), 0.0, sin(turn)) * still.y * 0.07 * fract(plant.luck * 17.3);
+    }
     offset.y *= 1.0 - 0.35 * bend * bend;
     return offset;
 }

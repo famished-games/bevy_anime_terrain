@@ -77,7 +77,10 @@ impl TerrainFile {
         {
             return Err(TerrainFileError::Version(version));
         }
-        ron::from_str(text).map_err(format)
+        let mut file: Self = ron::from_str(text).map_err(format)?;
+        file.terrain.repair();
+        file.terrain.sculpt.make_finite();
+        Ok(file)
     }
 
     /// Writes next to the file first, so that a failure never damages the previous save.

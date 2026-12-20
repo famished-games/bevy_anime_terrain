@@ -2,8 +2,8 @@
 
 import bevy_pbr::render::mesh_view_bindings::{globals, view};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
-import package::shaders::common::{Light, apply_haze, cloud_shadow, decode_normal, grass_color, sun};
-import package::shaders::plant_field::{Field, Plant, CARD, MASKS, OWN, SMOOTH_LEAF, card_side, card_uv, placed, swayed};
+import package::shaders::common::{Light, apply_haze, cloud_shadow, dapple, decode_normal, far_blur, grass_color, grazing_light, shaded, sun, through_leaf, value_noise};
+import package::shaders::plant_field::{Field, Plant, CARD, MASKS, OWN, SMOOTH_LEAF, TREE, card_side, card_uv, placed, swayed};
 import package::shaders::inspect::{GRASS, LEAVES, PICTURES, SOLID, inspected};
 @if(TRIANGLES)
 import package::shaders::inspect::{edge_at, with_triangles};
@@ -49,6 +49,8 @@ struct Varyings {
     @location(8) @interpolate(flat) kind: u32,
     // that of the whole crown rather than of a leaf
     @location(9) soft_normal: vec3<f32>,
+    // For a tree, what makes its colour its own. For grass, light in the shade.
+    @location(10) @interpolate(flat) mood: vec3<f32>,
 }
 
 // Right, top, and towards the eye. Same as in pictures.rs.
@@ -100,6 +102,13 @@ fn vertex(
     out.normal = (field.world_from_local * vec4<f32>(decode_normal(vec4<f32>(0.0, look.xyz)), 0.0)).xyz;
     out.traits = vec4<f32>(plant.luck, look.x, wave, cloud_shadow(field.style, root.xz, globals.time));
     out.kind = code;
+    if (tall > TREE) {
+        // Each tree has its tone, and each part of the forest too.
+        let stand = value_noise(root.xz / 55.0 + 3.0) * 0.6 + fract(plant.luck * 37.7) * 0.4;
+        out.mood = mix(vec3<f32>(0.74, 0.86, 1.04), vec3<f32>(1.34, 1.16, 0.86), stand);
+    } else {
+        out.mood = vec3<f32>(dapple(root.xz, distance(root, view.world_position)) * (0.88 + 0.24 * fract(plant.luck * 5.3)));
+    }
     if (level == 2u && field.bunches.w == 1u) {
         // Turned towards the camera, at the angle of the nearest picture.
         let center = root + vec3<f32>(0.0, tall * 0.5 * plant.height, 0.0);
@@ -241,18 +250,25 @@ fn normal_of(in: Varyings, across: vec3<f32>) -> vec3<f32> {
 
 // Painted leaves: the crown has a light and a dark side as a whole, and the tone of each
 // leaf moves the border between them. Same tones in pictures.rs.
-fn foliage(in: Varyings, petal: vec3<f32>, tone: f32, normal: vec3<f32>, opacity: f32) -> vec4<f32> {
+fn foliage(in: Varyings, plain: vec3<f32>, tone: f32, normal: vec3<f32>, opacity: f32) -> vec4<f32> {
+    let petal = plain * in.mood;
     // Out of its own shadow, but not of that of the others.
     var light = sun(normal, in.world_position, in.clip.xy, in.root.w);
     let lit = smoothstep(0.25, 0.75, light.shadow * in.traits.w);
-    let v = dot(normal, light.direction) * 0.5 + 0.5 + (tone - 0.5) * 0.42 + (in.traits.x - 0.5) * 0.05;
+    let v = dot(normal, light.direction) * 0.5 + 0.5 + (tone - 0.5) * 0.6 + (in.traits.x - 0.5) * 0.05;
     let sky = mix(0.82, 1.12, smoothstep(-0.5, 0.7, normal.y));
-    let dark = petal * vec3<f32>(0.36, 0.52, 0.6) * sky * mix(0.8, 1.1, tone);
-    let middle = petal * mix(vec3<f32>(0.66, 0.78, 0.76), vec3<f32>(0.96, 0.98, 0.9), smoothstep(0.52, 0.58, v));
+    // Teal in the shade, deeper in the hollows, with the top of each bunch still drawn.
+    let dark = petal * vec3<f32>(0.27, 0.47, 0.56) * sky
+        * mix(0.72, 1.0, smoothstep(0.16, 0.2, v)) * mix(1.0, 1.28, smoothstep(0.56, 0.6, v));
+    let middle = petal * mix(vec3<f32>(0.58, 0.76, 0.74), vec3<f32>(0.96, 0.98, 0.9), smoothstep(0.54, 0.58, v));
     let bright = petal * vec3<f32>(1.16, 1.12, 0.96) + vec3<f32>(0.035, 0.035, 0.0);
-    var color = mix(dark, middle, smoothstep(0.36, 0.42, v) * lit);
-    color = mix(color, bright, smoothstep(0.78, 0.84, v) * lit);
-    color *= light.tint * (1.0 - in.traits.z * field.style.wind_detail.z * 0.3);
+    let sunny = smoothstep(0.37, 0.41, v) * lit;
+    let warm = light.tint * grazing_light(field.style, sunny);
+    var color = mix(shaded(field.style, petal, dark) * sky, middle * warm, sunny);
+    color = mix(color, bright * light.tint, smoothstep(0.77, 0.81, v) * lit);
+    // The thin edges of the crown let more of it through than its heart.
+    color += through_leaf(field.style, light, petal, in.world_position) * lit * (0.35 + 0.65 * tone);
+    color *= (1.0 - in.traits.z * field.style.wind_detail.z * 0.3);
     return vec4<f32>(seen_as(in, apply_haze(field.style, color, in.world_position), normal, light), opacity);
 }
 
@@ -283,8 +299,22 @@ fn shade(in: Varyings, own: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
     light.shadow *= in.traits.w;
     let random = in.traits.x;
 
-    var color = grass_color(style, light, random - 0.5, in.traits.y);
-    color *= mix(1.0 - style.wind_detail.w, 1.0, clamp(in.blade.x, 0.0, 1.0));
+    // Far away, a lone bright tuft is a speck.
+    let away = distance(in.root.xyz, view.world_position);
+    let jitter = (random - 0.5) * mix(1.0, 0.3, smoothstep(60.0, 350.0, away));
+    light.blur = far_blur(away);
+    if (layer.habitat.w <= TREE) {
+        // Tips stand out of the shade, under the open sky.
+        let open = clamp(in.blade.x, 0.0, 1.0);
+        light.shade = in.mood * mix(vec3<f32>(0.9), vec3<f32>(1.3, 1.34, 1.3), open * open);
+    }
+    var color = grass_color(style, light, jitter, in.traits.y);
+    let sunlit = smoothstep(0.25, 0.75, light.shadow);
+    let tip = clamp(in.blade.x, 0.0, 1.0);
+    if (layer.misc.w < 0.5) {
+        color += through_leaf(style, light, color, in.world_position) * sunlit * tip * tip;
+    }
+    color *= mix(1.0 - style.wind_detail.w, 1.0, tip);
     color *= 1.0 - in.traits.z * style.wind_detail.z;
 
     if (in.blade.y > 0.25) {
@@ -300,8 +330,11 @@ fn shade(in: Varyings, own: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
         // Petals catch the light one by one.
         let sheen = mix(0.74, 1.06, smoothstep(0.35, 0.6, facet));
         petal *= mix(1.0, sheen, layer.misc.z);
-        let shaded = petal * vec3<f32>(0.55, 0.6, 0.75);
-        color = mix(shaded, petal, lit) * light.tint;
+        let dark = shaded(style, petal, petal * vec3<f32>(0.55, 0.6, 0.75));
+        color = mix(dark, petal * light.tint * grazing_light(style, lit), lit);
+        if (layer.misc.w < 0.5) {
+            color += through_leaf(style, light, petal, in.world_position) * lit * 0.6;
+        }
         color *= 1.0 - in.traits.z * style.wind_detail.z * layer.misc.z;
     }
     // Blades of grass are lit as the ground below.

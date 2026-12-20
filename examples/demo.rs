@@ -213,7 +213,7 @@ fn setup(
             ..default()
         }
         .build(),
-        Transform::from_xyz(-6.0, 6.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y),
+        StyledSun,
     ));
     commands.spawn((
         Cube,
@@ -242,6 +242,7 @@ fn setup(
     commands.spawn((
         Camera3d::default(),
         Tonemapping::Linear,
+        StyledView::default(),
         AmbientLight {
             brightness: 900.0,
             ..default()

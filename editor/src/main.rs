@@ -88,7 +88,6 @@ fn main() -> AppExit {
     .init_resource::<tools::Editor>()
     .init_resource::<tools::Pointer>()
     .init_resource::<ui::Windows>()
-    .init_resource::<camera::Sun>()
     .init_resource::<inspect::Figures>()
     .add_systems(Startup, (spawn_terrain, camera::setup, overlay::setup))
     .add_systems(PreUpdate, tools::follow_pointer.after(InputSystems))
@@ -104,7 +103,6 @@ fn main() -> AppExit {
             tools::shortcuts,
             camera::fly,
             tools::use_tools,
-            camera::place_sun,
             update_terrain,
             overlay::draw,
             title,

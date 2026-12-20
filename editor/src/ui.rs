@@ -14,7 +14,7 @@ use bevy_egui::{
 };
 
 use crate::{
-    camera::{Rig, Sun},
+    camera::Rig,
     cube,
     document::{AssetFolder, Document, FileDialogs, Map, Purpose, pretty},
     filter::{Filter, Kind, models},
@@ -236,7 +236,6 @@ pub fn show(
     mut windows: ResMut<Windows>,
     mut dialogs: ResMut<FileDialogs>,
     mut assets: ResMut<AssetFolder>,
-    mut sun: ResMut<Sun>,
     mut rig: Single<&mut Rig>,
     mut closing: MessageReader<WindowCloseRequested>,
     mut exit: MessageWriter<AppExit>,
@@ -394,9 +393,7 @@ pub fn show(
                             plant_list(ui, editor, &mut map.terrain, &assets.models)
                         });
                     }
-                    section(ui, "Ambiance", false, |ui| {
-                        ambience(ui, &mut map.style, &mut sun)
-                    });
+                    section(ui, "Ambiance", false, |ui| ambience(ui, &mut map.style));
                 });
         });
     if editor.tool == Tool::Trees
@@ -1481,14 +1478,62 @@ pub fn shadows(ui: &mut Ui, layer: &mut ScatterLayer) {
     }
 }
 
-fn ambience(ui: &mut Ui, style: &mut AnimeTerrainStyle, sun: &mut Sun) {
+/// Height of the sun, in degrees.
+const MOMENTS: [(&str, f32); 4] = [
+    ("Midi", 62.0),
+    ("Après-midi", 42.0),
+    ("Heure dorée", 17.0),
+    ("Couchant", 7.0),
+];
+
+fn light(ui: &mut Ui, style: &mut AnimeTerrainStyle) {
+    egui::CollapsingHeader::new("Lumière")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (name, height) in MOMENTS {
+                    if ui.selectable_label(style.sun.y == height, name).clicked() {
+                        style.sun.y = height;
+                    }
+                }
+            });
+            slider(ui, "Direction", &mut style.sun.x, -180.0..=180.0);
+            slider(ui, "Hauteur du soleil", &mut style.sun.y, 5.0..=90.0);
+            slider(ui, "Chaleur", &mut style.warmth, 0.0..=1.0)
+                .on_hover_text("À quel point la lumière devient dorée quand le soleil descend");
+            slider(
+                ui,
+                "Ciel dans les ombres",
+                &mut style.shade_light,
+                0.0..=1.0,
+            )
+            .on_hover_text("À 0, les ombres sont des aplats sombres");
+            slider(
+                ui,
+                "Soleil à travers l'herbe",
+                &mut style.backlight,
+                0.0..=1.0,
+            )
+            .on_hover_text("Se voit en regardant vers le soleil");
+            slider(ui, "Halo", &mut style.glow, 0.0..=1.0);
+            slider(ui, "Rayons de soleil", &mut style.rays, 0.0..=1.0)
+                .on_hover_text("Quand le soleil est dans l'image");
+        });
+}
+
+fn ambience(ui: &mut Ui, style: &mut AnimeTerrainStyle) {
     ui.horizontal_wrapped(|ui| {
         for (name, make) in STYLES {
             if ui.button(name).clicked() {
-                *style = make();
+                // The time of the day is chosen apart.
+                *style = AnimeTerrainStyle {
+                    sun: style.sun,
+                    ..make()
+                };
             }
         }
     });
+    light(ui, style);
     let mut end = style.haze_range.y;
     if wide(ui, "Distance de vue", &mut end, 50.0..=4000.0)
         .on_hover_text("Le premier réglage à baisser si le jeu rame")
@@ -1515,6 +1560,8 @@ fn ambience(ui: &mut Ui, style: &mut AnimeTerrainStyle, sun: &mut Sun) {
             &mut style.horizon_height,
             0.3..=2.0,
         );
+        ui.checkbox(&mut style.surroundings, "Prolonger le terrain")
+            .on_hover_text("Des collines continuent la carte jusqu'à la brume. Pas sur la mer");
     }
     egui::CollapsingHeader::new("Couleurs").show(ui, |ui| {
         let ([grass, light_grass], [dirt, dark_dirt]) = (&mut style.grass, &mut style.dirt);
@@ -1570,13 +1617,4 @@ fn ambience(ui: &mut Ui, style: &mut AnimeTerrainStyle, sun: &mut Sun) {
             2.0..=60.0,
         );
     });
-    ui.add_space(4.0);
-    ui.weak("Soleil de l'éditeur (non enregistré)");
-    let mut moved = false;
-    let (mut around, mut height) = (sun.around, sun.height);
-    moved |= slider(ui, "Direction", &mut around, -180.0..=180.0).changed();
-    moved |= slider(ui, "Hauteur du soleil", &mut height, 5.0..=90.0).changed();
-    if moved {
-        (sun.around, sun.height) = (around, height);
-    }
 }
