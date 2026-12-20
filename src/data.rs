@@ -18,7 +18,13 @@ impl<T: Copy> Grid<T> {
     #[cfg(test)]
     pub(crate) fn full(size: UVec2, value: T) -> Self {
         let values = vec![value; (size.x * size.y) as usize];
-        Self { rect: URect { min: UVec2::ZERO, max: size }, values }
+        Self {
+            rect: URect {
+                min: UVec2::ZERO,
+                max: size,
+            },
+            values,
+        }
     }
 
     pub(crate) fn index(&self, x: u32, y: u32) -> usize {
@@ -43,7 +49,10 @@ impl<T: Copy> Grid<T> {
     }
 
     pub(crate) fn map<U>(&self, value: impl Fn(&T) -> U) -> Grid<U> {
-        Grid { rect: self.rect, values: self.values.iter().map(value).collect() }
+        Grid {
+            rect: self.rect,
+            values: self.values.iter().map(value).collect(),
+        }
     }
 }
 
@@ -138,8 +147,12 @@ impl TerrainData {
         let g = ((p / self.size + 0.5) * cells).clamp(Vec2::ZERO, cells);
         let c = g.as_uvec2().min(self.cells - 1);
         let f = g - c.as_vec2();
-        let near = self.vertex_height(c.x, c.y).lerp(self.vertex_height(c.x + 1, c.y), f.x);
-        let far = self.vertex_height(c.x, c.y + 1).lerp(self.vertex_height(c.x + 1, c.y + 1), f.x);
+        let near = self
+            .vertex_height(c.x, c.y)
+            .lerp(self.vertex_height(c.x + 1, c.y), f.x);
+        let far = self
+            .vertex_height(c.x, c.y + 1)
+            .lerp(self.vertex_height(c.x + 1, c.y + 1), f.x);
         near.lerp(far, f.y)
     }
 
@@ -154,7 +167,9 @@ impl TerrainData {
     }
 
     pub fn is_water(&self, p: Vec2) -> bool {
-        self.water_level.is_some_and(|level| self.bed_at(p) <= level) && !self.is_road(p)
+        self.water_level
+            .is_some_and(|level| self.bed_at(p) <= level)
+            && !self.is_road(p)
     }
 
     /// Normal of the ground, without the painted relief used for shading.
@@ -177,7 +192,9 @@ impl TerrainData {
 
     fn texel_at(&self, p: Vec2) -> UVec2 {
         let resolution = self.resolution.as_vec2();
-        ((p / self.size + 0.5) * resolution).clamp(Vec2::ZERO, resolution - 1.0).as_uvec2()
+        ((p / self.size + 0.5) * resolution)
+            .clamp(Vec2::ZERO, resolution - 1.0)
+            .as_uvec2()
     }
 
     /// Amount of grass: 0 on bare ground, 1 in full grass.
@@ -191,7 +208,11 @@ impl TerrainData {
     pub fn surface_at(&self, p: Vec2) -> Surface {
         let t = self.texel_at(p);
         let [rock, snow, sand] = self.surfaces.get(t.x, t.y);
-        let covers = [(rock, Surface::Rock), (snow, Surface::Snow), (sand, Surface::Sand)];
+        let covers = [
+            (rock, Surface::Rock),
+            (snow, Surface::Snow),
+            (sand, Surface::Sand),
+        ];
         match covers.into_iter().max_by_key(|(amount, _)| *amount) {
             Some((128.., surface)) => surface,
             _ if self.mask.get(t.x, t.y) >= 115 => Surface::Grass,
@@ -233,7 +254,11 @@ impl TerrainData {
                 let value = &mut self.mask.values[index];
                 // Rounded away from zero, so that the lightest touch still paints.
                 let change = amount * falloff * 255.0;
-                let change = if change > 0.0 { change.ceil() } else { change.floor() };
+                let change = if change > 0.0 {
+                    change.ceil()
+                } else {
+                    change.floor()
+                };
                 *value = (*value as f32 + change).clamp(0.0, 255.0) as u8;
             }
         }
@@ -266,7 +291,11 @@ impl TerrainData {
             let (mut low, mut high) = (previous, t);
             for _ in 0..12 {
                 let middle = (low + high) * 0.5;
-                if above(middle) >= 0.0 { low = middle } else { high = middle }
+                if above(middle) >= 0.0 {
+                    low = middle
+                } else {
+                    high = middle
+                }
             }
             let hit = ray.get_point(high);
             if self.contains(hit.xz()) {
@@ -394,7 +423,10 @@ pub(crate) mod tests {
 
     #[test]
     fn water_covers_the_low_ground() {
-        let t = TerrainData { water_level: Some(1.0), ..slope() };
+        let t = TerrainData {
+            water_level: Some(1.0),
+            ..slope()
+        };
         let (wet, dry) = (Vec2::new(-3.0, 0.0), Vec2::new(1.0, 0.0));
         assert!(t.is_water(wet) && !t.is_water(dry));
         assert_eq!(t.height_at(wet), 1.0);

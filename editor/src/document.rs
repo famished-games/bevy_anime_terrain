@@ -3,8 +3,8 @@
 use std::{
     path::{Path, PathBuf},
     sync::{
-        mpsc::{channel, Receiver},
         Mutex,
+        mpsc::{Receiver, channel},
     },
     thread,
 };
@@ -35,14 +35,22 @@ pub struct Document {
 impl Document {
     pub fn new(map: Map, path: Option<PathBuf>) -> Self {
         let (committed, saved) = (map.clone(), map.clone());
-        Self { map, path, committed, saved, undo: Vec::new(), redo: Vec::new() }
+        Self {
+            map,
+            path,
+            committed,
+            saved,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        }
     }
 
     /// Makes a step of everything that changed since the last one. Called between two
     /// gestures, hence one step for a whole brush stroke.
     pub fn commit(&mut self) {
         if self.map != self.committed {
-            self.undo.push(std::mem::replace(&mut self.committed, self.map.clone()));
+            self.undo
+                .push(std::mem::replace(&mut self.committed, self.map.clone()));
             self.redo.clear();
             if self.undo.len() > MOST_UNDOS {
                 self.undo.remove(0);
@@ -54,7 +62,8 @@ impl Document {
         self.commit();
         let previous = self.undo.pop();
         if let Some(map) = &previous {
-            self.redo.push(std::mem::replace(&mut self.committed, map.clone()));
+            self.redo
+                .push(std::mem::replace(&mut self.committed, map.clone()));
             self.map = map.clone();
         }
         previous.is_some()
@@ -64,7 +73,8 @@ impl Document {
         self.commit();
         let next = self.redo.pop();
         if let Some(map) = &next {
-            self.undo.push(std::mem::replace(&mut self.committed, map.clone()));
+            self.undo
+                .push(std::mem::replace(&mut self.committed, map.clone()));
             self.map = map.clone();
         }
         next.is_some()
@@ -84,7 +94,9 @@ impl Document {
 
     pub fn name(&self) -> String {
         let name = self.path.as_ref().and_then(|path| path.file_stem());
-        name.map_or("Sans titre".into(), |name| name.to_string_lossy().into_owned())
+        name.map_or("Sans titre".into(), |name| {
+            name.to_string_lossy().into_owned()
+        })
     }
 
     pub fn save(&mut self, path: PathBuf) -> Result<(), TerrainFileError> {
@@ -120,12 +132,16 @@ impl FileDialogs {
         }
         let mut dialog = rfd::FileDialog::new();
         if purpose == Purpose::Import {
-            dialog = dialog.set_title("Importer un modèle").add_filter("Modèle glTF", &["glb", "gltf"]);
+            dialog = dialog
+                .set_title("Importer un modèle")
+                .add_filter("Modèle glTF", &["glb", "gltf"]);
         } else {
             let folder = folder.join("maps");
             // Only a suggestion: the dialog copes with a missing folder.
             let _ = std::fs::create_dir_all(&folder);
-            dialog = dialog.set_directory(folder).add_filter("Carte", &["terrain"]);
+            dialog = dialog
+                .set_directory(folder)
+                .add_filter("Carte", &["terrain"]);
         }
         let name = format!("{name}.terrain");
         let (sender, receiver) = channel();
@@ -168,7 +184,10 @@ pub struct AssetFolder {
 
 impl AssetFolder {
     pub fn new(root: PathBuf) -> Self {
-        let mut folder = Self { root, models: Vec::new() };
+        let mut folder = Self {
+            root,
+            models: Vec::new(),
+        };
         folder.refresh();
         folder
     }
@@ -189,7 +208,9 @@ impl AssetFolder {
                 if extension.is_some_and(|e| e == "glb" || e == "gltf")
                     && let Ok(relative) = path.strip_prefix(&self.root)
                 {
-                    let parts = relative.components().map(|part| part.as_os_str().to_string_lossy());
+                    let parts = relative
+                        .components()
+                        .map(|part| part.as_os_str().to_string_lossy());
                     self.models.push(parts.collect::<Vec<_>>().join("/"));
                 }
             }
@@ -207,7 +228,10 @@ impl AssetFolder {
         std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
         let to = folder.join(name);
         if to.exists() {
-            return Err(format!("{} existe déjà dans assets/models", name.to_string_lossy()));
+            return Err(format!(
+                "{} existe déjà dans assets/models",
+                name.to_string_lossy()
+            ));
         }
         std::fs::copy(file, to).map_err(|error| error.to_string())?;
         self.refresh();

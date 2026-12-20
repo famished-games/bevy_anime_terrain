@@ -6,23 +6,24 @@
 //!
 //! One command per line: `wait frames`, `move x y`, `glide x y frames`, `down`, `up`,
 //! `click x y`, `key Enter`, `hold ShiftLeft`, `release ShiftLeft`, `ctrl z`,
-//! `view x y z distance yaw pitch`, `save path`, `open path`, `shot path`, `quit`.
+//! `view x y z distance yaw pitch`, `save path`, `open path`, `shot path`, `gpu name`, `clouds amount`, `horizon index`, `quit`.
 
 use std::{collections::VecDeque, path::PathBuf};
 
 use bevy::{
+    diagnostic::DiagnosticsStore,
     input::{
+        ButtonState,
         keyboard::{Key, KeyboardInput},
         mouse::MouseButtonInput,
-        ButtonState,
     },
     prelude::*,
-    render::view::screenshot::{save_to_disk, Screenshot},
+    render::view::screenshot::{Screenshot, save_to_disk},
     window::{CursorMoved, PrimaryWindow, WindowEvent},
 };
 use bevy_anime_terrain::{AnimeTerrain, TerrainData};
 
-use crate::{camera::Rig, document::Document, tools::Editor};
+use crate::{camera::Rig, document::Document, tools::Editor, trees::layer_of};
 
 #[derive(Resource)]
 struct Script {
@@ -33,9 +34,14 @@ struct Script {
 }
 
 pub fn plugin(app: &mut App) {
-    let Ok(path) = std::env::var("SCRIPT") else { return };
+    let Ok(path) = std::env::var("SCRIPT") else {
+        return;
+    };
     let text = std::fs::read_to_string(&path).expect("readable script");
-    let lines = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
+    let lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'));
     app.insert_resource(Script {
         lines: lines.map(Into::into).collect(),
         wait: 90,
@@ -79,9 +85,19 @@ fn code(name: &str) -> (KeyCode, Key) {
         "5" => (KeyCode::Digit5, Key::Character("5".into())),
         "6" => (KeyCode::Digit6, Key::Character("6".into())),
         "7" => (KeyCode::Digit7, Key::Character("7".into())),
+        "8" => (KeyCode::Digit8, Key::Character("8".into())),
         // As on a French keyboard, where Z is at the place of W.
         "z" => (KeyCode::KeyW, Key::Character("z".into())),
         "y" => (KeyCode::KeyY, Key::Character("y".into())),
+        "g" => (KeyCode::KeyG, Key::Character("g".into())),
+        "r" => (KeyCode::KeyR, Key::Character("r".into())),
+        "x" => (KeyCode::KeyX, Key::Character("x".into())),
+        "F3" => (KeyCode::F3, Key::F3),
+        "F4" => (KeyCode::F4, Key::F4),
+        "Numpad1" => (KeyCode::Numpad1, Key::Character("1".into())),
+        "Numpad3" => (KeyCode::Numpad3, Key::Character("3".into())),
+        "Numpad5" => (KeyCode::Numpad5, Key::Character("5".into())),
+        "Numpad7" => (KeyCode::Numpad7, Key::Character("7".into())),
         "s" => (KeyCode::KeyS, Key::Character("s".into())),
         "d" => (KeyCode::KeyD, Key::Character("d".into())),
         other => panic!("unknown key {other}"),
@@ -103,6 +119,7 @@ fn play(
     mut rig: Single<&mut Rig>,
     mut editor: ResMut<Editor>,
     data: Query<(), With<TerrainData>>,
+    diagnostics: Res<DiagnosticsStore>,
 ) {
     if data.is_empty() {
         return;
@@ -111,12 +128,19 @@ fn play(
     let mut go = |script: &mut Script, position: Vec2| {
         let delta = Some(position - script.at);
         script.at = position;
-        let message = CursorMoved { window, position, delta };
+        let message = CursorMoved {
+            window,
+            position,
+            delta,
+        };
         events.write(WindowEvent::CursorMoved(message.clone()));
         moves.write(message);
     };
     if let Some((from, to, frame, frames)) = script.glide {
-        go(&mut script, from.lerp(to, (frame + 1) as f32 / frames as f32));
+        go(
+            &mut script,
+            from.lerp(to, (frame + 1) as f32 / frames as f32),
+        );
         script.glide = (frame + 1 < frames).then_some((from, to, frame + 1, frames));
         return;
     }
@@ -126,19 +150,31 @@ fn play(
     }
     let mut inputs = vec![];
     let mut mouse = |state| {
-        let message = MouseButtonInput { button: MouseButton::Left, state, window };
+        let message = MouseButtonInput {
+            button: MouseButton::Left,
+            state,
+            window,
+        };
         inputs.push(WindowEvent::MouseButtonInput(message));
         clicks.write(message);
     };
     let mut pressed = vec![];
     let mut press = |name: &str, state| {
         let (key_code, logical_key) = code(name);
-        let message =
-            KeyboardInput { key_code, logical_key, state, text: None, repeat: false, window };
+        let message = KeyboardInput {
+            key_code,
+            logical_key,
+            state,
+            text: None,
+            repeat: false,
+            window,
+        };
         pressed.push(WindowEvent::KeyboardInput(message.clone()));
         keys.write(message);
     };
-    let Some(line) = script.lines.pop_front() else { return };
+    let Some(line) = script.lines.pop_front() else {
+        return;
+    };
     let words: Vec<&str> = line.split_whitespace().collect();
     let number = |i: usize| -> f32 { words[i].parse().expect("a number") };
     // Leaves a frame for each change to be seen.
@@ -147,7 +183,12 @@ fn play(
         "wait" => script.wait = number(1) as u32,
         "move" => go(&mut script, Vec2::new(number(1), number(2))),
         "glide" => {
-            script.glide = Some((script.at, Vec2::new(number(1), number(2)), 0, number(3) as u32));
+            script.glide = Some((
+                script.at,
+                Vec2::new(number(1), number(2)),
+                0,
+                number(3) as u32,
+            ));
         }
         "down" => mouse(ButtonState::Pressed),
         "up" => mouse(ButtonState::Released),
@@ -168,13 +209,47 @@ fn play(
             script.lines.push_front(format!("key {}", words[1]));
         }
         "view" => rig.set(std::array::from_fn(|i| number(i + 1))),
+        // Average time of each pass on the graphics card.
+        "gpu" => {
+            let mut times: Vec<_> = diagnostics
+                .iter()
+                .filter(|d| d.path().as_str().ends_with("elapsed_gpu"))
+                .filter_map(|d| Some((d.path().as_str().to_owned(), d.average()?)))
+                .filter(|(_, time)| *time > 0.02)
+                .collect();
+            times.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let total: f64 = times.iter().map(|(_, time)| time).sum();
+            let name = |path: &str| path.replace("render/", "").replace("/elapsed_gpu", "");
+            let list: Vec<_> = times
+                .iter()
+                .map(|(p, t)| format!("{} {t:.2}", name(p)))
+                .collect();
+            info!("gpu {}: {total:.2} ms = {}", words[1], list.join(", "));
+        }
         "radius" => editor.radius = number(1),
+        "clouds" => document.map.style.clouds = number(1),
+        "horizon" => {
+            document.map.style.horizon = bevy_anime_terrain::Horizon::ALL[number(1) as usize];
+        }
+        // Which preset, then where, and how far around.
+        "tree" => {
+            let mut layer = layer_of(number(1) as usize);
+            for (at, _) in layer
+                .painted
+                .around(Vec2::new(number(2), number(3)), number(4))
+            {
+                layer.painted.set(at, 127);
+            }
+            document.map.terrain.layers.push(layer);
+            editor.layer = document.map.terrain.layers.len() - 1;
+        }
         "prop" => editor.prop = words[1].into(),
         "save" => document.save(PathBuf::from(words[1])).expect("saved"),
         "open" => *document = Document::open(PathBuf::from(words[1])).expect("opened"),
         "log" => {
             let terrain = &document.map.terrain;
             let plan = &terrain.road_plan;
+            info!("{:?} {:?}", terrain.props, plan.roads);
             info!(
                 "{}: {} nodes, {} roads, {} landforms, {} props, sculpted {}, painted {}, \
                  modified {}, over ui {}, hover {:?}, selection {:?}",

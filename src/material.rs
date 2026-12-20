@@ -1,12 +1,21 @@
 //! The material of the ground, and the uniforms it shares with the plants.
 
 use bevy::{
+    mesh::MeshVertexBufferLayoutRef,
+    pbr::{MaterialPipeline, MaterialPipelineKey},
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderType},
+    render::render_resource::{
+        AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+    },
     shader::ShaderRef,
 };
 
-use crate::{plants::PlantShape, AnimeTerrainStyle, Habitat, ScatterLayer, Shading, TerrainData};
+use crate::{
+    AnimeTerrainStyle, Habitat, ScatterLayer, Shading, TerrainData,
+    horizon::Horizon,
+    inspect::{TerrainView, TriangleKey},
+    plants::PlantShape,
+};
 
 const GROUND_SHADER: &str = "embedded://bevy_anime_terrain/shaders/ground.wesl";
 
@@ -41,6 +50,8 @@ pub(crate) struct StyleUniform {
     snow_shadow: Vec4,
     sand: Vec4,
     sand_shadow: Vec4,
+    sky: Vec4,
+    horizon: Vec4,
 }
 
 pub(crate) fn linear(color: Color) -> Vec4 {
@@ -48,7 +59,7 @@ pub(crate) fn linear(color: Color) -> Vec4 {
 }
 
 impl StyleUniform {
-    pub(crate) fn new(s: &AnimeTerrainStyle, data: &TerrainData) -> Self {
+    pub(crate) fn new(s: &AnimeTerrainStyle, data: &TerrainData, view: TerrainView) -> Self {
         let wind = s.wind_direction.normalize_or(Vec2::X);
         Self {
             grass_a: linear(s.grass[0]),
@@ -58,8 +69,14 @@ impl StyleUniform {
             dirt_a: linear(s.dirt[0]),
             dirt_b: linear(s.dirt[1]),
             dirt_shadow: linear(s.dirt_shadow),
-            haze: linear(s.haze),
-            cel: Vec4::new(s.shadow_threshold, s.highlight_threshold, s.softness, s.brush),
+            // Then whether there is a sky.
+            haze: linear(s.haze).truncate().extend(s.sky.alpha()),
+            cel: Vec4::new(
+                s.shadow_threshold,
+                s.highlight_threshold,
+                s.softness,
+                s.brush,
+            ),
             wind: Vec4::new(wind.x, wind.y, s.wind_strength, s.wind_speed),
             wind_detail: Vec4::new(
                 s.wind_wavelength.max(0.01),
@@ -74,7 +91,12 @@ impl StyleUniform {
                 s.haze_range.y.max(s.haze_range.x + 0.01),
             ),
             water: linear(s.water),
-            wet: Vec4::new(s.wetness, data.water_level.unwrap_or(-1e9), data.far_distance, f32::from(data.sea)),
+            wet: Vec4::new(
+                s.wetness,
+                data.water_level.unwrap_or(-1e9),
+                data.far_distance,
+                f32::from(data.sea),
+            ),
             far_tint: data.far_tint,
             asphalt: linear(s.asphalt),
             asphalt_shadow: linear(s.asphalt_shadow),
@@ -89,7 +111,24 @@ impl StyleUniform {
             snow_shadow: linear(s.snow_shadow),
             sand: linear(s.sand),
             sand_shadow: linear(s.sand_shadow),
+            sky: linear(s.sky).truncate().extend(s.clouds.clamp(0.0, 1.0)),
+            horizon: Vec4::new(
+                if s.horizon == Horizon::None {
+                    0.0
+                } else {
+                    s.horizon_height.max(0.0)
+                },
+                f32::from(s.horizon == Horizon::Islands),
+                f32::from(s.horizon == Horizon::SnowyMountains),
+                view as u32 as f32,
+            ),
         }
+    }
+
+    /// Whether the shaders must know the triangles.
+    pub(crate) fn triangles(&self) -> bool {
+        self.horizon.w == TerrainView::Wireframe as u32 as f32
+            || self.horizon.w == TerrainView::Triangles as u32 as f32
     }
 }
 
@@ -144,7 +183,7 @@ impl LayerUniform {
                 on([Habitat::Rock, Habitat::Rock]),
                 on([Habitat::Snow, Habitat::Soil]),
                 on([Habitat::Sand, Habitat::BareGround]),
-                0.0,
+                f32::from(layer.casts_shadows()),
             ),
             scatter: Vec4::new(
                 0.6 / layer.density.max(0.01).sqrt(),
@@ -157,6 +196,10 @@ impl LayerUniform {
         }
     }
 
+    pub(crate) fn casts_shadows(&self) -> bool {
+        self.surfaces.w > 0.5
+    }
+
     pub(crate) fn set_time(&mut self, seconds: f32) {
         self.clock.x = seconds;
     }
@@ -164,6 +207,7 @@ impl LayerUniform {
 
 /// Material of the ground.
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
+#[bind_group_data(TriangleKey)]
 pub struct GroundMaterial {
     #[uniform(0)]
     pub(crate) style: StyleUniform,
@@ -172,6 +216,19 @@ pub struct GroundMaterial {
     pub(crate) map: Handle<Image>,
     #[texture(3)]
     pub(crate) surfaces: Handle<Image>,
+    /// See [`TerrainArt`](crate::TerrainArt).
+    #[texture(4)]
+    #[sampler(5)]
+    pub(crate) paint: Handle<Image>,
+    #[texture(6)]
+    #[sampler(7)]
+    pub(crate) rock: Handle<Image>,
+}
+
+impl From<&GroundMaterial> for TriangleKey {
+    fn from(material: &GroundMaterial) -> Self {
+        Self::new(material.style.triangles())
+    }
 }
 
 impl Material for GroundMaterial {
@@ -183,5 +240,15 @@ impl Material for GroundMaterial {
     // what they hide, most of it, is then not shaded at all.
     fn alpha_mode(&self) -> AlphaMode {
         AlphaMode::Mask(0.5)
+    }
+
+    fn specialize(
+        _: &MaterialPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        key: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        key.bind_group_data.specialize(descriptor);
+        Ok(())
     }
 }

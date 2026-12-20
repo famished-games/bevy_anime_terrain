@@ -9,7 +9,7 @@ use std::{
     sync::Arc,
 };
 
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use bevy::prelude::*;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -35,16 +35,21 @@ impl<T: EditValue> PartialEq for EditGrid<T> {
     fn eq(&self, other: &Self) -> bool {
         self.cell == other.cell
             && self.tiles.len() == other.tiles.len()
-            && self.tiles.iter().zip(&other.tiles).all(|((ka, a), (kb, b))| {
-                ka == kb && (Arc::ptr_eq(a, b) || a == b)
-            })
+            && self
+                .tiles
+                .iter()
+                .zip(&other.tiles)
+                .all(|((ka, a), (kb, b))| ka == kb && (Arc::ptr_eq(a, b) || a == b))
     }
 }
 
 impl<T: EditValue> EditGrid<T> {
     /// `cell` is the distance between two values, in metres.
     pub fn new(cell: f32) -> Self {
-        Self { cell: cell.max(0.01), tiles: BTreeMap::new() }
+        Self {
+            cell: cell.max(0.01),
+            tiles: BTreeMap::new(),
+        }
     }
 
     pub fn cell(&self) -> f32 {
@@ -67,7 +72,9 @@ impl<T: EditValue> EditGrid<T> {
 
     pub fn get(&self, at: IVec2) -> T {
         let (tile, index) = Self::split(at);
-        self.tiles.get(&tile).map_or(T::default(), |tile| tile[index])
+        self.tiles
+            .get(&tile)
+            .map_or(T::default(), |tile| tile[index])
     }
 
     pub fn set(&mut self, at: IVec2, value: T) {
@@ -84,7 +91,11 @@ impl<T: EditValue> EditGrid<T> {
     }
 
     /// Cells within `radius` metres of a point, with their position.
-    pub fn around(&self, center: Vec2, radius: f32) -> impl Iterator<Item = (IVec2, Vec2)> + use<T> {
+    pub fn around(
+        &self,
+        center: Vec2,
+        radius: f32,
+    ) -> impl Iterator<Item = (IVec2, Vec2)> + use<T> {
         let cell = self.cell;
         let low = ((center - radius) / cell).floor().as_ivec2();
         let high = ((center + radius) / cell).ceil().as_ivec2();
@@ -98,12 +109,19 @@ impl<T: EditValue> EditGrid<T> {
     pub(crate) fn changes(&self, other: &Self, changed: &mut Vec<Rect>) {
         if self.cell != other.cell {
             for (grid, _) in [(self, 0), (other, 1)] {
-                changed.extend(grid.tiles.keys().map(|key| grid.area(*key, IVec2::ZERO, IVec2::splat(TILE))));
+                changed.extend(
+                    grid.tiles
+                        .keys()
+                        .map(|key| grid.area(*key, IVec2::ZERO, IVec2::splat(TILE))),
+                );
             }
             return;
         }
         let zeros = vec![T::default(); TILE_CELLS];
-        let keys = self.tiles.keys().chain(other.tiles.keys().filter(|k| !self.tiles.contains_key(k)));
+        let keys = self
+            .tiles
+            .keys()
+            .chain(other.tiles.keys().filter(|k| !self.tiles.contains_key(k)));
         for key in keys {
             let (a, b) = (self.tiles.get(key), other.tiles.get(key));
             if let (Some(a), Some(b)) = (a, b)
@@ -113,7 +131,12 @@ impl<T: EditValue> EditGrid<T> {
             }
             let (a, b) = (a.map_or(&zeros, |t| t), b.map_or(&zeros, |t| t));
             let (mut low, mut high) = (IVec2::MAX, IVec2::MIN);
-            for (i, _) in a.iter().zip(b.iter()).enumerate().filter(|(_, (a, b))| a != b) {
+            for (i, _) in a
+                .iter()
+                .zip(b.iter())
+                .enumerate()
+                .filter(|(_, (a, b))| a != b)
+            {
                 let at = IVec2::new(i as i32 % TILE, i as i32 / TILE);
                 (low, high) = (low.min(at), high.max(at));
             }
@@ -142,7 +165,8 @@ impl<T: EditValue> EditGrid<T> {
                 bytes.extend(bytemuck::cast_slice::<T, u8>(tile));
             }
         }
-        let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
         // Writing to memory cannot fail.
         encoder.write_all(&bytes).expect("in memory");
         STANDARD.encode(encoder.finish().expect("in memory"))
@@ -155,16 +179,22 @@ impl<T: EditValue> EditGrid<T> {
         let packed = STANDARD.decode(packed).map_err(|error| error.to_string())?;
         let mut bytes = Vec::new();
         let mut decoder = flate2::read::DeflateDecoder::new(packed.as_slice());
-        decoder.read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+        decoder
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
         let size = 8 + TILE_CELLS * size_of::<T>();
         if bytes.len() % size != 0 {
             return Err("truncated strokes".into());
         }
         let mut grid = Self::new(cell);
         for tile in bytes.chunks(size) {
-            let coordinate = |i: usize| i32::from_le_bytes([tile[i], tile[i + 1], tile[i + 2], tile[i + 3]]);
-            let values = tile[8..].chunks(size_of::<T>()).map(bytemuck::pod_read_unaligned);
-            grid.tiles.insert((coordinate(0), coordinate(4)), Arc::new(values.collect()));
+            let coordinate =
+                |i: usize| i32::from_le_bytes([tile[i], tile[i + 1], tile[i + 2], tile[i + 3]]);
+            let values = tile[8..]
+                .chunks(size_of::<T>())
+                .map(bytemuck::pod_read_unaligned);
+            grid.tiles
+                .insert((coordinate(0), coordinate(4)), Arc::new(values.collect()));
         }
         Ok(grid)
     }
@@ -179,7 +209,11 @@ struct Packed {
 
 impl<T: EditValue> Serialize for EditGrid<T> {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        Packed { cell: self.cell, data: self.pack() }.serialize(to)
+        Packed {
+            cell: self.cell,
+            data: self.pack(),
+        }
+        .serialize(to)
     }
 }
 
@@ -192,7 +226,11 @@ impl<'de, T: EditValue> Deserialize<'de> for EditGrid<T> {
 
 /// Smooth weights of three neighbours, for `x` in -0.5..0.5 around the middle one.
 fn spline(x: f32) -> [f32; 3] {
-    [0.5 * (0.5 - x).powi(2), 0.75 - x * x, 0.5 * (0.5 + x).powi(2)]
+    [
+        0.5 * (0.5 - x).powi(2),
+        0.75 - x * x,
+        0.5 * (0.5 + x).powi(2),
+    ]
 }
 
 impl EditGrid<f32> {
@@ -240,10 +278,18 @@ impl Surface {
 pub type SurfaceWeights = [u8; 5];
 
 /// Moves the weights towards a surface, or towards the rules of the terrain with `None`.
-pub fn blend_surface(weights: SurfaceWeights, surface: Option<Surface>, amount: f32) -> SurfaceWeights {
+pub fn blend_surface(
+    weights: SurfaceWeights,
+    surface: Option<Surface>,
+    amount: f32,
+) -> SurfaceWeights {
     let amount = amount.clamp(0.0, 1.0);
     std::array::from_fn(|i| {
-        let goal = if surface.is_some_and(|s| s as usize == i) { 255.0 } else { 0.0 };
+        let goal = if surface.is_some_and(|s| s as usize == i) {
+            255.0
+        } else {
+            0.0
+        };
         let now = weights[i] as f32;
         // Rounded towards the goal, so that light strokes get there in the end.
         let next = now.lerp(goal, amount);
@@ -274,7 +320,9 @@ pub(crate) fn sample_surface(grid: &EditGrid<SurfaceWeights>, p: Vec2) -> [f32; 
 pub(crate) fn sample_density(grid: &EditGrid<i8>, p: Vec2) -> f32 {
     let mut sum = 0.0;
     if !grid.tiles.is_empty() {
-        bilinear(p / grid.cell, |at, weight| sum += grid.get(at) as f32 / 127.0 * weight);
+        bilinear(p / grid.cell, |at, weight| {
+            sum += grid.get(at) as f32 / 127.0 * weight
+        });
     }
     sum
 }
@@ -304,7 +352,10 @@ mod tests {
         grid.set(IVec2::new(-70, 5), 2.0);
         let before = grid.clone();
         grid.set(IVec2::new(100, 5), 1.0);
-        assert_eq!((grid.get(IVec2::new(-70, 5)), before.get(IVec2::new(100, 5))), (2.0, 0.0));
+        assert_eq!(
+            (grid.get(IVec2::new(-70, 5)), before.get(IVec2::new(100, 5))),
+            (2.0, 0.0)
+        );
         let mut changed = Vec::new();
         before.changes(&grid, &mut changed);
         assert_eq!(changed, [Rect::new(98.0, 3.0, 102.0, 7.0)]);

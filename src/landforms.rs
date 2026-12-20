@@ -63,7 +63,16 @@ impl Landform {
             LandformKind::Plateau => (40.0, 16.0, 0.5),
             LandformKind::Basin => (35.0, 8.0, 0.4),
         };
-        Self { kind, center, radius, height, roughness, stretch: 1.0, rotation: 0.0, seed: 1 }
+        Self {
+            kind,
+            center,
+            radius,
+            height,
+            roughness,
+            stretch: 1.0,
+            rotation: 0.0,
+            seed: 1,
+        }
     }
 
     /// Outside of this rectangle, the landform changes nothing.
@@ -146,7 +155,12 @@ pub(crate) fn islands(p: Vec2, size: Vec2, amplitude: f32, wavelength: f32, seed
     let land = fbm(q, 5, seed) + 0.12;
     let land = (land + 1.0) * border - 1.0;
     // Gentle near the shore, on both sides.
-    amplitude * if land > 0.0 { land.powf(1.3) * 1.6 } else { -(-land).powf(1.1) }
+    amplitude
+        * if land > 0.0 {
+            land.powf(1.3) * 1.6
+        } else {
+            -(-land).powf(1.1)
+        }
 }
 
 /// Cuts slopes into steps of `step` metres with steep sides. `amount` is from 0 to 1.

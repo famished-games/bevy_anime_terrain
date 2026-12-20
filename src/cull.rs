@@ -1,27 +1,28 @@
 //! Draws the plants. For each camera, the CPU lists the chunks in view, a compute
 //! shader places their plants and keeps those that can be seen, then one indirect draw
-//! per mesh draws the survivors.
+//! per mesh draws the survivors. Trees go through it once more for each shadow map.
 
 use std::{borrow::Cow, mem, sync::Arc};
 
 use bevy::{
     camera::visibility::RenderLayers,
     core_pipeline::{
-        core_3d::{Opaque3d, Opaque3dBatchSetKey, Opaque3dBinKey},
         Core3d, Core3dSystems,
+        core_3d::{CORE_3D_DEPTH_FORMAT, Opaque3d, Opaque3dBatchSetKey, Opaque3dBinKey},
     },
     ecs::{
         query::ROQueryItem,
-        system::{lifetimeless::*, SystemParamItem},
+        system::{SystemParamItem, lifetimeless::*},
     },
     mesh::{Indices, MeshVertexBufferLayouts, PrimitiveTopology, VertexBufferLayout},
     pbr::{
         MeshPipeline, MeshPipelineKey, MeshPipelineSystems, SetMeshViewBindGroup,
-        SetMeshViewBindingArrayBindGroup, ViewKeyCache,
+        SetMeshViewBindingArrayBindGroup, ShadowView, ViewKeyCache, ViewLightEntities,
     },
     platform::collections::{HashMap, HashSet},
     prelude::*,
     render::{
+        Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems,
         diagnostic::RecordDiagnostics,
         mesh::allocator::MeshSlabs,
         render_asset::RenderAssets,
@@ -41,17 +42,18 @@ use bevy::{
         sync_world::MainEntity,
         texture::GpuImage,
         view::{ExtractedView, RetainedViewEntity},
-        Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems,
     },
 };
 
 use crate::{
+    inspect,
     material::{LayerUniform, StyleUniform},
-    plants::{Job, LayerData, PlantLayer, PlantVertex, LEVELS},
+    plants::{Job, LEVELS, LayerData, PlantLayer},
 };
 
 const CULL_SHADER: &str = "embedded://bevy_anime_terrain/shaders/cull.wesl";
 const PLANT_SHADER: &str = "embedded://bevy_anime_terrain/shaders/plant.wesl";
+const SHADOW_SHADER: &str = "embedded://bevy_anime_terrain/shaders/plant_shadow.wesl";
 
 /// Bytes of a `Plant` in plant_field.wesl.
 const PLANT_SIZE: u64 = 32;
@@ -62,7 +64,9 @@ const ARGS_SIZE: u64 = ARGS as u64 * 4;
 const DISPATCH_WIDTH: u32 = 256;
 
 pub(crate) fn plugin(app: &mut App) {
-    let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
+    let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+        return;
+    };
     render_app
         .init_resource::<ExtractedLayers>()
         .init_resource::<PlantBuffers>()
@@ -78,7 +82,10 @@ pub(crate) fn plugin(app: &mut App) {
         )
         .add_systems(
             Core3d,
-            cull_plants.after(Core3dSystems::Prepass).before(Core3dSystems::MainPass),
+            (cull_plants, draw_shadows)
+                .chain()
+                .after(Core3dSystems::Prepass)
+                .before(Core3dSystems::MainPass),
         );
 }
 
@@ -93,6 +100,9 @@ struct FieldUniform {
     /// First plant of each mesh in the buffer of survivors, and number of jobs.
     starts: UVec4,
     bunches: UVec4,
+    bunches2: UVec4,
+    scales: Vec4,
+    clip: Mat4,
 }
 
 struct ExtractedLayer {
@@ -112,7 +122,13 @@ fn extract_layers(
         if visibility.get() {
             let world_from_local = transform.to_matrix();
             let layer = layer.clone();
-            extracted.0.insert(entity.into(), ExtractedLayer { layer, world_from_local });
+            extracted.0.insert(
+                entity.into(),
+                ExtractedLayer {
+                    layer,
+                    world_from_local,
+                },
+            );
         }
     }
 }
@@ -125,7 +141,9 @@ struct PlantPipeline {
     cull_layout: BindGroupLayoutDescriptor,
     draw_layout: BindGroupLayoutDescriptor,
     cull: CachedComputePipelineId,
-    draw: HashMap<MeshPipelineKey, CachedRenderPipelineId>,
+    shadow: CachedRenderPipelineId,
+    /// With holes or not, then whether the shader needs the triangles.
+    draw: HashMap<(MeshPipelineKey, bool, bool), CachedRenderPipelineId>,
 }
 
 fn init_pipeline(
@@ -133,6 +151,7 @@ fn init_pipeline(
     mesh_pipeline: Res<MeshPipeline>,
     server: Res<AssetServer>,
     cache: Res<PipelineCache>,
+    device: Res<RenderDevice>,
 ) {
     let float = |filterable| texture_2d(TextureSampleType::Float { filterable });
     let cull_layout = BindGroupLayoutDescriptor::new(
@@ -159,11 +178,20 @@ fn init_pipeline(
             (
                 (
                     0,
-                    uniform_buffer::<FieldUniform>(false)
-                        .visibility(ShaderStages::VERTEX_FRAGMENT),
+                    uniform_buffer::<FieldUniform>(false).visibility(ShaderStages::VERTEX_FRAGMENT),
                 ),
                 (1, storage_buffer_read_only_sized(false, None)),
                 (2, storage_buffer_read_only_sized(false, None)),
+                (3, float(true).visibility(ShaderStages::FRAGMENT)),
+                (
+                    4,
+                    sampler(SamplerBindingType::Filtering).visibility(ShaderStages::FRAGMENT),
+                ),
+                (5, float(true).visibility(ShaderStages::FRAGMENT)),
+                (
+                    6,
+                    sampler(SamplerBindingType::Filtering).visibility(ShaderStages::FRAGMENT),
+                ),
             ),
         ),
     );
@@ -174,6 +202,37 @@ fn init_pipeline(
         entry_point: Some(Cow::from("cull")),
         ..default()
     });
+    let shadow_shader: Handle<Shader> = server.load(SHADOW_SHADER);
+    let shadow = cache.queue_render_pipeline(RenderPipelineDescriptor {
+        label: Some("plant shadows".into()),
+        layout: vec![draw_layout.clone()],
+        vertex: VertexState {
+            shader: shadow_shader.clone(),
+            entry_point: Some("vertex".into()),
+            buffers: vec![vertex_layout()],
+            ..default()
+        },
+        fragment: Some(FragmentState {
+            shader: shadow_shader,
+            entry_point: Some("fragment".into()),
+            ..default()
+        }),
+        primitive: PrimitiveState {
+            cull_mode: None,
+            // What is between the sun and the view casts shadows too.
+            unclipped_depth: device.features().contains(WgpuFeatures::DEPTH_CLIP_CONTROL),
+            ..default()
+        },
+        // The same as those of Bevy, in prepass/mod.rs.
+        depth_stencil: Some(DepthStencilState {
+            format: CORE_3D_DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(CompareFunction::GreaterEqual),
+            stencil: default(),
+            bias: default(),
+        }),
+        ..default()
+    });
     commands.insert_resource(PlantPipeline {
         mesh_pipeline: mesh_pipeline.clone(),
         vertex_layouts: default(),
@@ -181,8 +240,19 @@ fn init_pipeline(
         cull_layout,
         draw_layout,
         cull,
+        shadow,
         draw: default(),
     });
+}
+
+/// That of `PlantVertex`.
+fn vertex_layout() -> VertexBufferLayout {
+    let formats = [
+        VertexFormat::Sint16x4,
+        VertexFormat::Unorm8x4,
+        VertexFormat::Sint8x4,
+    ];
+    VertexBufferLayout::from_vertex_formats(VertexStepMode::Vertex, formats)
 }
 
 impl PlantPipeline {
@@ -191,9 +261,11 @@ impl PlantPipeline {
     fn draw_pipeline(
         &mut self,
         view_key: MeshPipelineKey,
+        holes: bool,
+        triangles: bool,
         cache: &PipelineCache,
     ) -> Option<CachedRenderPipelineId> {
-        if let Some(id) = self.draw.get(&view_key) {
+        if let Some(id) = self.draw.get(&(view_key, holes, triangles)) {
             return Some(*id);
         }
         let key = view_key
@@ -218,28 +290,21 @@ impl PlantPipeline {
         pipeline.layout.push(self.draw_layout.clone());
         pipeline.vertex.shader = self.shader.clone();
         pipeline.vertex.entry_point = Some("vertex".into());
-        let attribute = |format, offset, shader_location| VertexAttribute {
-            format,
-            offset,
-            shader_location,
-        };
-        pipeline.vertex.buffers = vec![
-            VertexBufferLayout {
-                array_stride: size_of::<PlantVertex>() as u64,
-                step_mode: VertexStepMode::Vertex,
-                attributes: vec![
-                    attribute(VertexFormat::Float32x4, 0, 0),
-                    attribute(VertexFormat::Uint32x2, 16, 1),
-                ],
-            },
-        ];
+        pipeline.vertex.buffers = vec![vertex_layout()];
         pipeline.primitive.cull_mode = None;
         if let Some(fragment) = &mut pipeline.fragment {
             fragment.shader = self.shader.clone();
-            fragment.entry_point = Some("fragment".into());
+            // Holes make the rest slower to draw.
+            let entry = if holes { "fragment_cutout" } else { "fragment" };
+            fragment.entry_point = Some(entry.into());
+            if triangles {
+                fragment.shader_defs.push(inspect::shader_def());
+            }
         }
+        // Smooths the edge of the leaves.
+        pipeline.multisample.alpha_to_coverage_enabled = holes && pipeline.multisample.count > 1;
         let id = cache.queue_render_pipeline(pipeline);
-        self.draw.insert(view_key, id);
+        self.draw.insert((view_key, holes, triangles), id);
         Some(id)
     }
 }
@@ -272,12 +337,18 @@ fn queue_plants(
     let draw_function = draw_functions.read().id::<DrawPlantLayer>();
     for (view, render_layers) in &views {
         let id = view.retained_view_entity;
-        let (Some(phase), Some(key)) = (phases.get_mut(&id), keys.get(&id)) else { continue };
+        let (Some(phase), Some(key)) = (phases.get_mut(&id), keys.get(&id)) else {
+            continue;
+        };
         if !render_layers.is_none_or(|layers| layers.intersects(&RenderLayers::default())) {
             continue;
         }
-        let Some(pipeline) = pipeline.draw_pipeline(*key, &cache) else { continue };
-        for entity in layers.0.keys() {
+        for (entity, layer) in &layers.0 {
+            let holes = layer.layer.picture.is_some() || layer.layer.shared.meshes.cards;
+            let triangles = layer.layer.style.triangles();
+            let Some(pipeline) = pipeline.draw_pipeline(*key, holes, triangles, &cache) else {
+                continue;
+            };
             phase.add(
                 Opaque3dBatchSetKey {
                     draw_function,
@@ -286,7 +357,9 @@ fn queue_plants(
                     lightmap_slab: None,
                     slabs: MeshSlabs::default(),
                 },
-                Opaque3dBinKey { asset_id: AssetId::<Mesh>::default().untyped() },
+                Opaque3dBinKey {
+                    asset_id: AssetId::<Mesh>::default().untyped(),
+                },
                 (Entity::PLACEHOLDER, *entity),
                 InputUniformIndex::default(),
                 BinnedRenderPhaseType::NonMesh,
@@ -347,41 +420,83 @@ fn prepare_plants(
     cache: Res<PipelineCache>,
     images: Res<RenderAssets<GpuImage>>,
     phases: Res<ViewBinnedRenderPhases<Opaque3d>>,
-    views: Query<&ExtractedView>,
+    views: Query<(&ExtractedView, Option<&ViewLightEntities>)>,
+    lights: Query<&ExtractedView, With<ShadowView>>,
     time: Res<Time>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
 ) {
-    let PlantBuffers { meshes, views: view_buffers } = &mut *buffers;
+    let PlantBuffers {
+        meshes,
+        views: view_buffers,
+    } = &mut *buffers;
     meshes.retain(|entity, mesh| {
         let layer = layers.0.get(entity);
         layer.is_some_and(|l| Arc::ptr_eq(&l.layer.shared, &mesh.source))
     });
     let mut previous = mem::take(view_buffers);
 
-    for view in &views {
-        let view_id = view.retained_view_entity;
-        // Shadow maps are views too: plants do not cast shadows.
-        if !phases.contains_key(&view_id) {
+    let clip_of = |view: &ExtractedView| {
+        view.clip_from_world.unwrap_or_else(|| {
+            view.clip_from_view * Mat4::from(view.world_from_view.affine().inverse())
+        })
+    };
+    // The cameras, and the shadow maps of their sun, seen from the same place: a plant
+    // and its shadow are then always the same.
+    let mut targets = Vec::new();
+    for (view, shadows) in &views {
+        // Shadow maps are views too.
+        if !phases.contains_key(&view.retained_view_entity) {
             continue;
         }
-        let clip_from_world = view.clip_from_world.unwrap_or_else(|| {
-            view.clip_from_view * Mat4::from(view.world_from_view.affine().inverse())
-        });
+        let eye = view.world_from_view.translation();
         let orthographic = view.clip_from_view.w_axis.w == 1.0;
+        targets.push((
+            view.retained_view_entity,
+            clip_of(view),
+            eye,
+            orthographic,
+            false,
+        ));
+        for light in shadows.iter().flat_map(|shadows| &shadows.lights) {
+            if let Ok(light) = lights.get(*light) {
+                targets.push((
+                    light.retained_view_entity,
+                    clip_of(light),
+                    eye,
+                    orthographic,
+                    true,
+                ));
+            }
+        }
+    }
 
-        for (entity, ExtractedLayer { layer, world_from_local }) in &layers.0 {
+    for (view_id, clip_from_world, eye, orthographic, shadow) in targets {
+        for (
+            entity,
+            ExtractedLayer {
+                layer,
+                world_from_local,
+            },
+        ) in &layers.0
+        {
+            if shadow && !layer.uniform.casts_shadows() {
+                continue;
+            }
             let data = &layer.shared;
             let mut to = previous.remove(&(view_id, *entity)).unwrap_or_default();
             to.bind_groups = None;
 
-            let planes = frustum_planes(clip_from_world * *world_from_local);
-            let eye = view.world_from_view.translation();
+            let mut planes = frustum_planes(clip_from_world * *world_from_local);
+            if shadow {
+                // A tree behind the sun side of the map still casts its shadow in it.
+                planes[4] = Vec4::W;
+            }
             let eye = world_from_local.inverse().transform_point3(eye);
             // Nothing can be told apart beyond the haze.
             let range = data.max_distance.min(layer.haze_end);
             to.jobs.clear();
-            let capacity = layer.plan(eye, &planes, range, to.jobs.values_mut());
+            let capacity = layer.plan(eye, &planes, range, shadow, to.jobs.values_mut());
 
             let mut total = 0;
             let (mut starts, mut bunches) = ([0; LEVELS], [1; LEVELS]);
@@ -392,7 +507,13 @@ fn prepare_plants(
                 starts[level] = total;
                 bunches[level] = range.bunch.max(1);
                 // The shader counts the instances.
-                to.args.extend([range.index_count, 0, range.first_index, range.base_vertex, 0]);
+                to.args.extend([
+                    range.index_count,
+                    0,
+                    range.first_index,
+                    range.base_vertex,
+                    0,
+                ]);
                 total += capacity[level];
             }
             // Number of survivors, also counted by the shader.
@@ -400,7 +521,15 @@ fn prepare_plants(
 
             let textures =
                 [&layer.map, &layer.surfaces, &layer.heights, &layer.cover].map(|h| images.get(h));
-            if let ([Some(map), Some(surfaces), Some(heights), Some(cover)], 1..) = (textures, total)
+            // Any texture will do for those that do not read it.
+            let picture = images.get(layer.picture.as_ref().unwrap_or(&layer.map));
+            let leaves = images.get(&layer.leaves);
+            if let (
+                [Some(map), Some(surfaces), Some(heights), Some(cover)],
+                Some(picture),
+                Some(leaves),
+                1..,
+            ) = (textures, picture, leaves, total)
             {
                 meshes.entry(*entity).or_insert_with(|| {
                     let upload = |label, contents, usage| {
@@ -427,17 +556,33 @@ fn prepare_plants(
                     planes,
                     // Hills hide plants from a point, not from the parallel rays of an
                     // orthographic camera. That camera is rare: just skip the test.
-                    eye: eye.extend(f32::from(!orthographic)),
+                    // Nor do they stop shadows.
+                    eye: eye.extend(f32::from(!orthographic && !shadow)),
                     starts: UVec4::new(starts[0], starts[1], starts[2], to.jobs.len() as u32),
-                    bunches: UVec4::new(bunches[0], bunches[1], bunches[2], 0),
+                    bunches: UVec4::new(
+                        bunches[0],
+                        bunches[1],
+                        bunches[2],
+                        u32::from(layer.picture.is_some()),
+                    ),
+                    bunches2: UVec4::X * u32::from(data.meshes.painted),
+                    scales: Vec3::from(data.meshes.scales).extend(0.0),
+                    clip: clip_from_world,
                 });
-                to.field.get_mut().layer.set_time(time.elapsed_secs_wrapped());
+                to.field
+                    .get_mut()
+                    .layer
+                    .set_time(time.elapsed_secs_wrapped());
                 to.field.write_buffer(&device, &queue);
                 to.jobs.write_buffer(&device, &queue);
                 to.args.write_buffer(&device, &queue);
 
                 let size = total as u64 * PLANT_SIZE;
-                if to.survivors.as_ref().is_none_or(|buffer| buffer.size() < size) {
+                if to
+                    .survivors
+                    .as_ref()
+                    .is_none_or(|buffer| buffer.size() < size)
+                {
                     to.survivors = Some(device.create_buffer(&BufferDescriptor {
                         label: Some("visible plants"),
                         // With some room, not to grow at each step of the camera.
@@ -446,9 +591,12 @@ fn prepare_plants(
                         mapped_at_creation: false,
                     }));
                 }
-                if let (Some(field), Some(jobs), Some(args), Some(survivors)) =
-                    (to.field.binding(), to.jobs.binding(), to.args.binding(), &to.survivors)
-                {
+                if let (Some(field), Some(jobs), Some(args), Some(survivors)) = (
+                    to.field.binding(),
+                    to.jobs.binding(),
+                    to.args.binding(),
+                    &to.survivors,
+                ) {
                     to.bind_groups = Some([
                         device.create_bind_group(
                             "plant culling",
@@ -472,6 +620,10 @@ fn prepare_plants(
                                 field,
                                 args,
                                 survivors.as_entire_binding(),
+                                &picture.texture_view,
+                                &picture.sampler,
+                                &leaves.texture_view,
+                                &leaves.sampler,
                             )),
                         ),
                     ]);
@@ -483,31 +635,107 @@ fn prepare_plants(
 }
 
 fn cull_plants(
-    view: ViewQuery<&ExtractedView>,
+    view: ViewQuery<(&ExtractedView, Option<&ViewLightEntities>)>,
+    lights: Query<&ExtractedView, With<ShadowView>>,
     layers: Res<ExtractedLayers>,
     buffers: Res<PlantBuffers>,
     pipeline: Res<PlantPipeline>,
     cache: Res<PipelineCache>,
     mut context: RenderContext,
 ) {
-    let Some(cull) = cache.get_compute_pipeline(pipeline.cull) else { return };
-    let view = view.into_inner().retained_view_entity;
+    let Some(cull) = cache.get_compute_pipeline(pipeline.cull) else {
+        return;
+    };
+    let (view, shadows) = view.into_inner();
+    let shadows = shadows.iter().flat_map(|shadows| &shadows.lights);
+    let lights = shadows.filter_map(|light| lights.get(*light).ok());
     let diagnostics = context.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
-    let mut pass = context.command_encoder().begin_compute_pass(&ComputePassDescriptor {
-        label: Some("plant_culling"),
-        ..default()
-    });
+    let mut pass = context
+        .command_encoder()
+        .begin_compute_pass(&ComputePassDescriptor {
+            label: Some("plant_culling"),
+            ..default()
+        });
     let span = diagnostics.pass_span(&mut pass, "plant_culling");
     pass.set_pipeline(cull);
-    for entity in layers.0.keys() {
-        let Some(layer) = buffers.views.get(&(view, *entity)) else { continue };
-        let Some([bind_group, _]) = &layer.bind_groups else { continue };
-        pass.set_bind_group(0, bind_group, &[]);
-        let jobs = layer.jobs.len() as u32;
-        pass.dispatch_workgroups(jobs.min(DISPATCH_WIDTH), jobs.div_ceil(DISPATCH_WIDTH), 1);
+    for view in [view].into_iter().chain(lights) {
+        for entity in layers.0.keys() {
+            let key = (view.retained_view_entity, *entity);
+            let Some(layer) = buffers.views.get(&key) else {
+                continue;
+            };
+            let Some([bind_group, _]) = &layer.bind_groups else {
+                continue;
+            };
+            pass.set_bind_group(0, bind_group, &[]);
+            let jobs = layer.jobs.len() as u32;
+            pass.dispatch_workgroups(jobs.min(DISPATCH_WIDTH), jobs.div_ceil(DISPATCH_WIDTH), 1);
+        }
     }
     span.end(&mut pass);
+}
+
+/// Adds the trees to the shadow maps of Bevy.
+fn draw_shadows(
+    view: ViewQuery<&ViewLightEntities>,
+    lights: Query<(&ExtractedView, &ShadowView)>,
+    layers: Res<ExtractedLayers>,
+    buffers: Res<PlantBuffers>,
+    pipeline: Res<PlantPipeline>,
+    cache: Res<PipelineCache>,
+    mut context: RenderContext,
+) {
+    let Some(pipeline) = cache.get_render_pipeline(pipeline.shadow) else {
+        return;
+    };
+    let diagnostics = context.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(context.command_encoder(), "plant_shadows");
+    for light in &view.into_inner().lights {
+        let Ok((view, shadow)) = lights.get(*light) else {
+            continue;
+        };
+        let drawn: Vec<_> = layers
+            .0
+            .keys()
+            .filter_map(|entity| {
+                let layer = buffers.views.get(&(view.retained_view_entity, *entity))?;
+                let [_, bind_group] = layer.bind_groups.as_ref()?;
+                Some((
+                    layer,
+                    bind_group,
+                    buffers.meshes.get(entity)?,
+                    layer.args.buffer()?,
+                ))
+            })
+            .collect();
+        if drawn.is_empty() {
+            continue;
+        }
+        // Cleared by whoever comes first.
+        let depth = shadow.depth_attachment.get_attachment(StoreOp::Store);
+        let mut pass = context.begin_tracked_render_pass(RenderPassDescriptor {
+            label: Some("plant_shadows"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(depth),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_render_pipeline(pipeline);
+        for (layer, bind_group, mesh, args) in drawn {
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+            pass.set_index_buffer(mesh.indices.slice(..), IndexFormat::Uint32);
+            for (level, used) in layer.used.iter().enumerate() {
+                if *used {
+                    pass.draw_indexed_indirect(args, level as u64 * ARGS_SIZE);
+                }
+            }
+        }
+    }
+    span.end(context.command_encoder());
 }
 
 struct DrawPlants;
@@ -529,9 +757,11 @@ impl<P: PhaseItem> RenderCommand<P> for DrawPlants {
         let Some(layer) = buffers.views.get(&(view.retained_view_entity, entity)) else {
             return RenderCommandResult::Skip;
         };
-        let (Some(mesh), Some([_, bind_group]), Some(args)) =
-            (buffers.meshes.get(&entity), &layer.bind_groups, layer.args.buffer())
-        else {
+        let (Some(mesh), Some([_, bind_group]), Some(args)) = (
+            buffers.meshes.get(&entity),
+            &layer.bind_groups,
+            layer.args.buffer(),
+        ) else {
             return RenderCommandResult::Skip;
         };
         pass.set_bind_group(2, bind_group, &[]);
@@ -554,7 +784,11 @@ mod tests {
 
     #[test]
     fn planes_face_the_view() {
-        let projection = PerspectiveProjection { near: 0.1, ..default() }.get_clip_from_view();
+        let projection = PerspectiveProjection {
+            near: 0.1,
+            ..default()
+        }
+        .get_clip_from_view();
         let view = Mat4::from_translation(Vec3::Z * -5.0);
         let planes = frustum_planes(projection * view);
         let inside = |p: Vec3| planes.iter().all(|plane| plane.dot(p.extend(1.0)) >= 0.0);

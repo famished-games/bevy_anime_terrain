@@ -9,11 +9,11 @@ use bevy::{
     window::{CursorLeft, CursorMoved},
 };
 use bevy_anime_terrain::{
-    blend_surface, brush_falloff, AnimeTerrain, Landform, LandformKind, PlanNodeKind, Prop, RoadPlan,
-    RoadProfile, Surface, TerrainData,
+    AnimeTerrain, Landform, LandformKind, PlanNodeKind, Prop, RoadPlan, RoadProfile, Surface,
+    TerrainData, blend_surface, brush_falloff,
 };
 
-use crate::{camera::Rig, document::Document};
+use crate::{camera::Rig, document::Document, filter::Filter, transform::Modal, trees::is_tree};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
@@ -24,22 +24,27 @@ pub enum Tool {
     Surface,
     Road,
     Plants,
+    Trees,
     Props,
 }
 
 impl Tool {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Select,
         Self::Sculpt,
         Self::Landform,
         Self::Surface,
         Self::Road,
         Self::Plants,
+        Self::Trees,
         Self::Props,
     ];
 
     pub fn has_brush(self) -> bool {
-        matches!(self, Self::Sculpt | Self::Surface | Self::Plants)
+        matches!(
+            self,
+            Self::Sculpt | Self::Surface | Self::Plants | Self::Trees
+        )
     }
 }
 
@@ -65,11 +70,14 @@ pub enum Selection {
     Road(usize),
     /// A point a road passes through.
     Via(usize, usize),
+    /// The tip of the arrow of a point, counted from 0 at the start of the road. Towards
+    /// the end of the road, or back.
+    Arrow(usize, usize, bool),
 }
 
 impl Selection {
     /// Still there, for instance after an undo.
-    fn is_valid(self, terrain: &AnimeTerrain) -> bool {
+    pub fn is_valid(self, terrain: &AnimeTerrain) -> bool {
         let plan = &terrain.road_plan;
         match self {
             Self::Nothing => true,
@@ -78,6 +86,7 @@ impl Selection {
             Self::Node(i) => i < plan.nodes.len(),
             Self::Road(i) => i < plan.roads.len(),
             Self::Via(i, k) => plan.roads.get(i).is_some_and(|road| k < road.via.len()),
+            Self::Arrow(i, k, _) => plan.roads.get(i).is_some_and(|road| k < road.points()),
         }
     }
 
@@ -91,11 +100,13 @@ impl Selection {
             Self::Prop(i) => drop(terrain.props.remove(i)),
             Self::Node(i) => terrain.road_plan.remove_node(i),
             Self::Road(i) => terrain.road_plan.remove_road(i),
-            Self::Via(i, k) => drop(terrain.road_plan.roads[i].via.remove(k)),
+            Self::Via(i, k) => terrain.road_plan.roads[i].remove_via(k),
+            // Back to the automatic smoothing.
+            Self::Arrow(i, k, _) => terrain.road_plan.set_tangent(i, k, None),
         }
     }
 
-    fn duplicate(self, terrain: &mut AnimeTerrain) -> Self {
+    pub fn duplicate(self, terrain: &mut AnimeTerrain) -> Self {
         match self {
             Self::Landform(i) | Self::Rim(i) if i < terrain.landforms.len() => {
                 let mut copy = terrain.landforms[i].clone();
@@ -120,6 +131,8 @@ pub struct Draft {
     /// The plan without it.
     before: RoadPlan,
     pub points: Vec<Vec2>,
+    /// The arrow of each point, once it is pulled.
+    pub tangents: Vec<Option<Vec2>>,
 }
 
 impl Draft {
@@ -127,7 +140,7 @@ impl Draft {
     pub fn plan(&self, next: Option<Vec2>, profile: RoadProfile) -> RoadPlan {
         let mut plan = self.before.clone();
         let points: Vec<_> = self.points.iter().copied().chain(next).collect();
-        plan.draw(&points, profile, snap_distance(&profile));
+        plan.draw_spline(&points, &self.tangents, profile, snap_distance(&profile));
         plan
     }
 }
@@ -156,6 +169,15 @@ pub struct Editor {
     pub prop_scale: f32,
     pub random_yaw: bool,
 
+    /// What can be selected.
+    pub filter: Filter,
+    /// A movement under way with G, R or S.
+    pub modal: Option<Modal>,
+    /// The clicks and keys of this frame were for that movement.
+    pub swallow: bool,
+    /// Written next to the mouse.
+    pub label: Option<String>,
+
     pub draft: Option<Draft>,
     /// The ground under the mouse.
     pub hover: Option<Vec2>,
@@ -168,6 +190,8 @@ pub struct Editor {
     /// Between what is dragged and the mouse.
     grip: Vec2,
     start: Vec2,
+    /// The map and the mouse before what is selected was dragged.
+    grabbed: Option<(AnimeTerrain, Vec2)>,
     /// Goal of the flattening.
     level: f32,
     /// Ground without the sculpting, around the stroke.
@@ -192,6 +216,10 @@ impl Default for Editor {
             prop: String::new(),
             prop_scale: 1.0,
             random_yaw: true,
+            filter: Filter::default(),
+            modal: None,
+            swallow: false,
+            label: None,
             draft: None,
             hover: None,
             over_ui: false,
@@ -199,6 +227,7 @@ impl Default for Editor {
             active: false,
             grip: Vec2::ZERO,
             start: Vec2::ZERO,
+            grabbed: None,
             level: 0.0,
             base: HashMap::new(),
             random: 1,
@@ -224,6 +253,13 @@ impl Editor {
         {
             let plan = draft.plan(None, self.profile);
             let short = plan.too_short().len() > draft.before.too_short().len();
+            // Its arrows can be pulled right away.
+            let drawn = plan
+                .roads
+                .len()
+                .checked_sub(1)
+                .filter(|_| plan != draft.before);
+            self.selection = drawn.map_or(Selection::Nothing, Selection::Road);
             document.map.terrain.road_plan = plan;
             if short {
                 self.say("Un morceau de route est trop court entre ses carrefours : il n'est pas dessiné.");
@@ -233,11 +269,46 @@ impl Editor {
 
     /// The editor is between two gestures.
     pub fn is_idle(&self) -> bool {
-        !self.active && self.draft.is_none() && !self.typing
+        !self.active && self.draft.is_none() && self.modal.is_none() && !self.typing
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Letters are for what is selected, not for the camera.
+    pub fn takes_letters(&self) -> bool {
+        self.tool == Tool::Select && self.selection != Selection::Nothing
+    }
+
+    /// What is being dragged: the map and the mouse before that.
+    pub fn dragged(&self) -> Option<(&AnimeTerrain, Vec2, Selection)> {
+        let (before, start) = self.grabbed.as_ref().filter(|_| self.active)?;
+        Some((before, *start, self.selection))
+    }
+
+    pub fn begin(&mut self, modal: Modal) {
+        self.active = false;
+        self.grabbed = None;
+        self.modal = Some(modal);
+    }
+
+    /// The map is already as it should be.
+    pub fn end_modal(&mut self, confirmed: bool, document: &mut Document) {
+        self.label = None;
+        if let Some(modal) = self.modal.take()
+            && confirmed
+        {
+            self.start = modal.origin.xz();
+            release(self, document);
+        }
     }
 
     fn next_random(&mut self) -> f32 {
-        self.random = self.random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        self.random = self
+            .random
+            .wrapping_mul(1_664_525)
+            .wrapping_add(1_013_904_223);
         (self.random >> 8) as f32 / (1u32 << 24) as f32
     }
 }
@@ -259,7 +330,7 @@ pub fn follow_pointer(
     }
 }
 
-type View<'w, 's> = Single<'w, 's, (&'static Camera, &'static GlobalTransform), With<Rig>>;
+type View<'w, 's> = Single<'w, 's, (&'static Camera, &'static GlobalTransform, &'static Rig)>;
 
 #[allow(clippy::too_many_arguments)]
 pub fn use_tools(
@@ -278,19 +349,61 @@ pub fn use_tools(
     if !editor.selection.is_valid(&document.map.terrain) {
         editor.selection = Selection::Nothing;
     }
-    editor.layer = editor.layer.min(document.map.terrain.layers.len().saturating_sub(1));
+    editor.layer = editor
+        .layer
+        .min(document.map.terrain.layers.len().saturating_sub(1));
 
-    let (camera, transform) = *view;
-    let ray = pointer.0.and_then(|p| camera.viewport_to_world(transform, p).ok());
-    let hit = ray.and_then(|ray| data.raycast(ray, 6000.0)).map(|hit| hit.xz());
+    let (camera, transform, rig) = *view;
+    let ray = pointer
+        .0
+        .and_then(|p| camera.viewport_to_world(transform, p).ok());
+    let sight = rig.sight(data.size());
+    let hit = ray
+        .and_then(|ray| data.raycast(ray, sight))
+        .map(|hit| hit.xz());
     editor.hover = hit.filter(|_| !editor.over_ui || editor.active);
+    if editor.swallow || editor.modal.is_some() {
+        return;
+    }
+    if editor.tool == Tool::Select
+        && !editor
+            .filter
+            .allows(editor.selection, &document.map.terrain)
+    {
+        editor.selection = Selection::Nothing;
+    }
 
     if !buttons.pressed(MouseButton::Left) && editor.active {
         editor.active = false;
+        editor.grabbed = None;
+        editor.label = None;
         editor.base.clear();
         release(editor, document);
     }
     let pressed = buttons.just_pressed(MouseButton::Left) && !editor.over_ui;
+    let shift = codes.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let control = codes.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let screen = |p: Vec2| {
+        let p = Vec3::new(p.x, data.height_at(p), p.y);
+        camera.world_to_viewport(transform, p).ok()
+    };
+    if pressed && editor.tool == Tool::Select {
+        let map = &document.map.terrain;
+        editor.selection = pick(
+            editor.selection,
+            map,
+            &editor.filter,
+            pointer.0,
+            hit,
+            screen,
+        );
+        editor.grabbed = pointer.0.map(|p| (map.clone(), p));
+        if hit.is_none() {
+            // From the side, there may be no ground under the mouse: handles still work.
+            editor.active = true;
+            editor.start = position(editor.selection, map).unwrap_or_default();
+        }
+    }
     let Some(hit) = hit else { return };
     if pressed {
         editor.active = true;
@@ -300,23 +413,20 @@ pub fn use_tools(
     if !editor.active {
         return;
     }
-    let shift = codes.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    let control = codes.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let dt = time.delta_secs().min(0.1);
 
     match editor.tool {
         Tool::Select => {
             if pressed {
-                let screen = |p: Vec2| {
-                    let p = Vec3::new(p.x, data.height_at(p), p.y);
-                    camera.world_to_viewport(transform, p).ok()
-                };
-                let found = pick(editor.selection, &document.map.terrain, pointer.0, hit, screen);
-                editor.selection = found;
-                editor.grip =
-                    position(found, &document.map.terrain).map_or(Vec2::ZERO, |p| p - hit);
-            } else if hit.distance(editor.start) > 0.6 {
-                drag(editor, &mut document.map.terrain, hit);
+                let at = position(editor.selection, &document.map.terrain);
+                editor.grip = at.map_or(Vec2::ZERO, |p| p - hit);
+            } else if hit.distance(editor.start) > 0.6 && !rig.is_level() {
+                let road = matches!(editor.selection, Selection::Road(_));
+                drag(editor, &mut document.map.terrain, hit, control);
+                if road && let Some((before, _)) = &mut editor.grabbed {
+                    // The road has a new point, which is the one that moves.
+                    *before = document.map.terrain.clone();
+                }
             }
         }
         Tool::Sculpt => {
@@ -332,7 +442,11 @@ pub fn use_tools(
             sculpt(editor, &mut document.map.terrain, hit, mode, dt);
         }
         Tool::Surface => {
-            let surface = if shift || control { None } else { editor.surface };
+            let surface = if shift || control {
+                None
+            } else {
+                editor.surface
+            };
             let paint = &mut document.map.terrain.paint;
             for (at, p) in paint.around(hit, editor.radius) {
                 let falloff = brush_falloff(p.distance(hit), editor.radius, editor.softness);
@@ -340,8 +454,13 @@ pub fn use_tools(
                 paint.set(at, blend_surface(paint.get(at), surface, amount));
             }
         }
-        Tool::Plants => {
-            let Some(layer) = document.map.terrain.layers.get_mut(editor.layer) else { return };
+        Tool::Plants | Tool::Trees => {
+            let Some(layer) = document.map.terrain.layers.get_mut(editor.layer) else {
+                return;
+            };
+            if editor.tool == Tool::Trees && !is_tree(layer) {
+                return;
+            }
             for (at, p) in layer.painted.around(hit, editor.radius) {
                 let falloff = brush_falloff(p.distance(hit), editor.radius, editor.softness);
                 let change = falloff * (0.5 + editor.strength * 10.0) * dt * 127.0;
@@ -357,7 +476,9 @@ pub fn use_tools(
                     127.0
                 };
                 let step = change.ceil().min((goal - now).abs());
-                layer.painted.set(at, (now + (goal - now).signum() * step) as i8);
+                layer
+                    .painted
+                    .set(at, (now + (goal - now).signum() * step) as i8);
             }
         }
         Tool::Landform => {
@@ -384,10 +505,20 @@ pub fn use_tools(
                 editor.active = false;
                 editor.say("Choisissez d'abord un modèle dans le panneau de droite.");
             } else if pressed {
-                let turn = if editor.random_yaw { editor.next_random() } else { 0.0 };
+                let turn = if editor.random_yaw {
+                    editor.next_random()
+                } else {
+                    0.0
+                };
                 let yaw = turn * std::f32::consts::TAU;
                 let (asset, scale) = (editor.prop.clone(), editor.prop_scale);
-                props.push(Prop { asset, position: hit, yaw, scale, ..default() });
+                props.push(Prop {
+                    asset,
+                    position: hit,
+                    yaw,
+                    scale,
+                    ..default()
+                });
                 editor.selection = Selection::Prop(props.len() - 1);
             } else if let Selection::Prop(i) = editor.selection
                 && hit.distance(editor.start) > 1.5
@@ -398,15 +529,54 @@ pub fn use_tools(
             }
         }
         Tool::Road => {
+            let profile = editor.profile;
             if !pressed {
+                if let Some(draft) = &mut editor.draft {
+                    // Pulled from its point, as a pen tool does.
+                    if hit.distance(editor.start) > 3.0
+                        && let Some(point) = draft.points.last()
+                    {
+                        let arrow = stepped(hit - point, control);
+                        editor.label = Some(arrow_text(arrow));
+                        draft.tangents.resize(draft.points.len() - 1, None);
+                        draft.tangents.push(Some(arrow));
+                        document.map.terrain.road_plan = draft.plan(None, profile);
+                    }
+                } else if matches!(editor.selection, Selection::Arrow(..))
+                    && hit.distance(editor.start) > 0.3
+                {
+                    drag(editor, &mut document.map.terrain, hit, control);
+                }
                 return;
             }
+            if editor.draft.is_none() {
+                let map = &document.map.terrain;
+                // The arrows of the last road come before a new one.
+                let near = arrows(editor.selection, map)
+                    .into_iter()
+                    .filter_map(|arrow| {
+                        let tip = position(arrow, map).and_then(screen)?;
+                        let distance = tip.distance(pointer.0?);
+                        (distance < 14.0).then_some((distance, arrow))
+                    });
+                let near = near.min_by(|a, b| a.0.total_cmp(&b.0));
+                editor.selection = near.map_or(Selection::Nothing, |(_, arrow)| arrow);
+                if near.is_some() {
+                    editor.grip = position(editor.selection, map).map_or(Vec2::ZERO, |p| p - hit);
+                    return;
+                }
+            }
             let now = time.elapsed_secs();
-            let profile = editor.profile;
             let before = &document.map.terrain.road_plan;
-            let draft =
-                editor.draft.get_or_insert_with(|| Draft { before: before.clone(), points: vec![] });
-            let far = draft.points.last().is_none_or(|last| last.distance(hit) > 2.0);
+            let draft = editor.draft.get_or_insert_with(|| Draft {
+                before: before.clone(),
+                points: vec![],
+                tangents: vec![],
+            });
+            let far = draft
+                .points
+                .last()
+                .is_none_or(|last| last.distance(hit) > 2.0);
             // Joining a road, or clicking twice, ends this one.
             let joins = !draft.points.is_empty() && snapped(&draft.before, hit, &profile).is_some();
             let twice = !far && now - *last_click < 0.4;
@@ -429,7 +599,9 @@ pub fn snapped(plan: &RoadPlan, p: Vec2, profile: &RoadProfile) -> Option<Vec2> 
     if let Some((node, _)) = plan.nearest_node(p).filter(|(_, d)| *d <= snap) {
         return Some(plan.nodes[node].position);
     }
-    plan.nearest_road(p).filter(|hit| hit.distance <= snap).map(|hit| hit.position)
+    plan.nearest_road(p)
+        .filter(|hit| hit.distance <= snap)
+        .map(|hit| hit.position)
 }
 
 impl Draft {
@@ -457,7 +629,9 @@ fn sculpt(editor: &mut Editor, terrain: &mut AnimeTerrain, center: Vec2, mode: S
     let mut height = |at: IVec2| {
         let p = at.as_vec2() * step;
         let sculpted = terrain.sculpt.sample(p);
-        let base = base.entry(at).or_insert_with(|| terrain.ground_height(p) - sculpted);
+        let base = base
+            .entry(at)
+            .or_insert_with(|| terrain.ground_height(p) - sculpted);
         *base + sculpted
     };
     let rate = 1.0 - (-dt * (1.0 + editor.strength * 14.0)).exp();
@@ -470,10 +644,14 @@ fn sculpt(editor: &mut Editor, terrain: &mut AnimeTerrain, center: Vec2, mode: S
             } else {
                 // Further neighbours under a large brush, or it would barely show.
                 let d = ((radius / step * 0.12).round() as i32).max(1);
-                let around = [IVec2::X, IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y].map(|n| height(at + n * d));
+                let around =
+                    [IVec2::X, IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y].map(|n| height(at + n * d));
                 around.into_iter().sum::<f32>() * 0.25
             };
-            (at, (goal - here) * rate * brush_falloff(p.distance(center), radius, softness))
+            (
+                at,
+                (goal - here) * rate * brush_falloff(p.distance(center), radius, softness),
+            )
         })
         .collect();
     for (at, change) in changes {
@@ -490,7 +668,90 @@ pub fn position(selection: Selection, terrain: &AnimeTerrain) -> Option<Vec2> {
         Selection::Prop(i) => terrain.props.get(i).map(|prop| prop.position),
         Selection::Node(i) => plan.nodes.get(i).map(|node| node.position),
         Selection::Via(i, k) => plan.roads.get(i)?.via.get(k).copied(),
+        Selection::Arrow(i, k, forward) => {
+            plan.roads.get(i).filter(|road| k < road.points())?;
+            Some(plan.point(i, k) + plan.arrow(i, k, forward)?)
+        }
     }
+}
+
+/// Moves what has a position.
+pub fn put(selection: Selection, terrain: &mut AnimeTerrain, to: Vec2) {
+    let half = terrain.size * 0.5;
+    let inside = to.clamp(-half, half);
+    match selection {
+        Selection::Nothing | Selection::Road(_) => {}
+        Selection::Landform(i) => terrain.landforms[i].center = to,
+        Selection::Rim(i) => {
+            let landform = &mut terrain.landforms[i];
+            let d = to - landform.center;
+            landform.radius = (d.length() / landform.stretch.clamp(0.1, 10.0)).max(2.0);
+            landform.rotation = d.to_angle();
+        }
+        Selection::Prop(i) => terrain.props[i].position = inside,
+        Selection::Node(i) => terrain.road_plan.nodes[i].position = inside,
+        Selection::Via(i, k) => terrain.road_plan.roads[i].via[k] = inside,
+        Selection::Arrow(i, k, forward) => {
+            let plan = &mut terrain.road_plan;
+            let arrow = to - plan.point(i, k);
+            // Too short, it would have no direction.
+            if arrow.length() > 0.5 {
+                plan.set_tangent(i, k, Some(if forward { arrow } else { -arrow }));
+            }
+        }
+    }
+}
+
+/// The arrows shown for a selection: the ones of its road, or of the roads at a node.
+pub fn arrows(selection: Selection, terrain: &AnimeTerrain) -> Vec<Selection> {
+    let plan = &terrain.road_plan;
+    let mut points = Vec::new();
+    match selection {
+        Selection::Road(i) | Selection::Via(i, _) | Selection::Arrow(i, ..) => {
+            let count = plan.roads.get(i).map_or(0, |road| road.points());
+            points.extend((0..count).map(|k| (i, k)));
+        }
+        Selection::Node(node) => {
+            for (i, road) in plan.roads.iter().enumerate() {
+                if road.from == node {
+                    points.push((i, 0));
+                }
+                if road.to == node {
+                    points.push((i, road.points() - 1));
+                }
+            }
+        }
+        _ => {}
+    }
+    let sides = points
+        .into_iter()
+        .flat_map(|(i, k)| [(i, k, true), (i, k, false)]);
+    let arrows = sides.filter(|(i, k, forward)| plan.arrow(*i, *k, *forward).is_some());
+    arrows
+        .map(|(i, k, forward)| Selection::Arrow(i, k, forward))
+        .collect()
+}
+
+/// Angle of a direction on the map, in degrees: 0 along X, 90 along Y, as in Blender.
+pub fn degrees(direction: Vec2) -> f32 {
+    (-direction.y).atan2(direction.x).to_degrees()
+}
+
+/// The opposite of [`degrees`].
+pub fn from_degrees(degrees: f32) -> Vec2 {
+    Vec2::from_angle(-degrees.to_radians())
+}
+
+/// Every 15 degrees, if asked for.
+fn stepped(arrow: Vec2, steps: bool) -> Vec2 {
+    if !steps {
+        return arrow;
+    }
+    from_degrees((degrees(arrow) / 15.0).round() * 15.0) * arrow.length()
+}
+
+fn arrow_text(arrow: Vec2) -> String {
+    format!("{:.0}°   {:.0} m", degrees(arrow), arrow.length())
 }
 
 /// Handle on the edge of a landform.
@@ -503,12 +764,16 @@ fn rim(landform: &Landform) -> Vec2 {
 fn pick(
     selected: Selection,
     terrain: &AnimeTerrain,
+    filter: &Filter,
     pointer: Option<Vec2>,
-    hit: Vec2,
+    hit: Option<Vec2>,
     screen: impl Fn(Vec2) -> Option<Vec2>,
 ) -> Selection {
     let mut best = (15.0, Selection::Nothing);
     let mut try_handle = |selection: Selection| {
+        if !filter.allows(selection, terrain) {
+            return;
+        }
         let at = position(selection, terrain).and_then(&screen);
         if let (Some(at), Some(pointer)) = (at, pointer)
             && at.distance(pointer) < best.0
@@ -520,6 +785,9 @@ fn pick(
     if let Selection::Landform(i) | Selection::Rim(i) = selected {
         try_handle(Selection::Rim(i));
     }
+    arrows(selected, terrain)
+        .into_iter()
+        .for_each(&mut try_handle);
     (0..terrain.props.len()).for_each(|i| try_handle(Selection::Prop(i)));
     (0..plan.nodes.len()).for_each(|i| try_handle(Selection::Node(i)));
     for (i, road) in plan.roads.iter().enumerate() {
@@ -529,10 +797,17 @@ fn pick(
     if best.1 != Selection::Nothing {
         return best.1;
     }
-    if let Some(near) = plan.nearest_road(hit)
+    let Some(hit) = hit else {
+        return Selection::Nothing;
+    };
+    if filter.allows(Selection::Road(0), terrain)
+        && let Some(near) = plan.nearest_road(hit)
         && near.distance < plan.roads[near.road].profile.half_width() + 1.0
     {
         return Selection::Road(near.road);
+    }
+    if !filter.allows(Selection::Landform(0), terrain) {
+        return Selection::Nothing;
     }
     // The smallest one, which may stand on a larger one.
     let under = terrain.landforms.iter().enumerate();
@@ -542,37 +817,32 @@ fn pick(
         .map_or(Selection::Nothing, |(i, _)| Selection::Landform(i))
 }
 
-fn drag(editor: &mut Editor, terrain: &mut AnimeTerrain, hit: Vec2) {
+fn drag(editor: &mut Editor, terrain: &mut AnimeTerrain, hit: Vec2, steps: bool) {
     let to = hit + editor.grip;
-    let half = terrain.size * 0.5;
-    let inside = to.clamp(-half, half);
     match editor.selection {
-        Selection::Nothing => {}
-        Selection::Landform(i) => terrain.landforms[i].center = to,
-        Selection::Rim(i) => {
-            let landform = &mut terrain.landforms[i];
-            let d = to - landform.center;
-            landform.radius = (d.length() / landform.stretch.clamp(0.1, 10.0)).max(2.0);
-            landform.rotation = d.to_angle();
-        }
-        Selection::Prop(i) => terrain.props[i].position = inside,
-        Selection::Node(i) => terrain.road_plan.nodes[i].position = inside,
-        Selection::Via(i, k) => terrain.road_plan.roads[i].via[k] = inside,
         Selection::Road(i) => {
             // Pulling on a road bends it there.
             let near = terrain.road_plan.nearest_road(editor.start);
             if let Some(near) = near.filter(|near| near.road == i) {
-                terrain.road_plan.roads[i].via.insert(near.segment, hit);
+                terrain.road_plan.roads[i].insert_via(near.segment, hit);
                 editor.selection = Selection::Via(i, near.segment);
                 editor.grip = Vec2::ZERO;
             }
         }
+        Selection::Arrow(i, k, _) => {
+            let from = terrain.road_plan.point(i, k);
+            let arrow = stepped(to - from, steps);
+            editor.label = Some(arrow_text(arrow));
+            put(editor.selection, terrain, from + arrow);
+        }
+        selection => put(selection, terrain, to),
     }
 }
 
 /// Once a road is where it should be, attaches it to the ones it touches.
 fn release(editor: &mut Editor, document: &mut Document) {
-    if editor.tool != Tool::Select {
+    let bent = editor.tool == Tool::Road && matches!(editor.selection, Selection::Arrow(..));
+    if editor.tool != Tool::Select && !bent {
         return;
     }
     let plan = &mut document.map.terrain.road_plan;
@@ -583,13 +853,20 @@ fn release(editor: &mut Editor, document: &mut Document) {
     {
         let near = plan.nodes.iter().enumerate();
         let near = near.filter(|(i, other)| *i != node && other.position.distance(at) < 5.0);
-        let near = near.min_by(|a, b| a.1.position.distance(at).total_cmp(&b.1.position.distance(at)));
+        let near = near.min_by(|a, b| {
+            a.1.position
+                .distance(at)
+                .total_cmp(&b.1.position.distance(at))
+        });
         if let Some((into, _)) = near {
             plan.merge(node, into);
             editor.selection = Selection::Nothing;
         }
     }
-    if matches!(editor.selection, Selection::Node(_) | Selection::Via(..) | Selection::Nothing) {
+    if !matches!(
+        editor.selection,
+        Selection::Landform(_) | Selection::Rim(_) | Selection::Prop(_)
+    ) {
         let before = plan.nodes.len();
         plan.join_crossings();
         if plan.nodes.len() != before {
@@ -612,7 +889,7 @@ pub fn shortcuts(
     terrain: Option<Single<&TerrainData>>,
 ) {
     let (editor, document) = (&mut *editor, &mut *document);
-    if editor.typing {
+    if editor.typing || editor.swallow || editor.modal.is_some() {
         return;
     }
     let control = codes.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
@@ -647,6 +924,7 @@ pub fn shortcuts(
         KeyCode::Digit5,
         KeyCode::Digit6,
         KeyCode::Digit7,
+        KeyCode::Digit8,
     ];
     if let Some(i) = digits.iter().position(|digit| codes.just_pressed(*digit)) {
         editor.choose(Tool::ALL[i], document);
@@ -663,10 +941,13 @@ pub fn shortcuts(
     }
     if codes.just_pressed(KeyCode::Backspace) && editor.draft.is_some() {
         undo_point(editor, document);
-    } else if codes.any_just_pressed([KeyCode::Delete, KeyCode::Backspace]) {
+    } else if codes.any_just_pressed([KeyCode::Delete, KeyCode::Backspace])
+        // While dragging, X is an axis.
+        || (letter("x") && editor.takes_letters() && !editor.active)
+    {
         std::mem::take(&mut editor.selection).delete(&mut document.map.terrain);
     }
-    if letter("f")
+    if (letter("f") || codes.just_pressed(KeyCode::NumpadDecimal))
         && let Some(data) = terrain
     {
         let at = position(editor.selection, &document.map.terrain).or(editor.hover);
@@ -675,8 +956,11 @@ pub fn shortcuts(
         }
     }
     let grow = codes.any_just_pressed([KeyCode::BracketRight, KeyCode::PageUp, KeyCode::NumpadAdd]);
-    let shrink =
-        codes.any_just_pressed([KeyCode::BracketLeft, KeyCode::PageDown, KeyCode::NumpadSubtract]);
+    let shrink = codes.any_just_pressed([
+        KeyCode::BracketLeft,
+        KeyCode::PageDown,
+        KeyCode::NumpadSubtract,
+    ]);
     if grow || shrink {
         editor.radius = (editor.radius * if grow { 1.25 } else { 0.8 }).clamp(1.0, 150.0);
     }
@@ -685,8 +969,11 @@ pub fn shortcuts(
 /// Takes back the last point of the road being drawn.
 fn undo_point(editor: &mut Editor, document: &mut Document) -> bool {
     let profile = editor.profile;
-    let Some(draft) = &mut editor.draft else { return false };
+    let Some(draft) = &mut editor.draft else {
+        return false;
+    };
     draft.points.pop();
+    draft.tangents.truncate(draft.points.len());
     document.map.terrain.road_plan = draft.plan(None, profile);
     if draft.points.is_empty() {
         editor.draft = None;
@@ -704,9 +991,13 @@ pub const NODE_KINDS: [(&str, PlanNodeKind); 3] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::filter::Kind;
 
     fn flat() -> AnimeTerrain {
-        AnimeTerrain { height: bevy_anime_terrain::HeightSource::Flat, ..default() }
+        AnimeTerrain {
+            height: bevy_anime_terrain::HeightSource::Flat,
+            ..default()
+        }
     }
 
     #[test]
@@ -735,7 +1026,11 @@ mod tests {
         let mut editor = Editor::default();
         let mut document = Document::new(default(), None);
         let points = vec![Vec2::ZERO, Vec2::X * 30.0, Vec2::new(60.0, 20.0)];
-        editor.draft = Some(Draft { before: default(), points });
+        editor.draft = Some(Draft {
+            before: default(),
+            points,
+            tangents: vec![],
+        });
         assert!(undo_point(&mut editor, &mut document));
         assert_eq!(document.map.terrain.road_plan.roads[0].via.len(), 0);
         editor.finish_road(&mut document);
@@ -746,12 +1041,72 @@ mod tests {
     fn pulling_on_a_road_bends_it() {
         let mut editor = Editor::default();
         let mut terrain = flat();
-        terrain.road_plan.draw(&[Vec2::X * -40.0, Vec2::X * 40.0], RoadProfile::lane(), 1.0);
+        terrain
+            .road_plan
+            .draw(&[Vec2::X * -40.0, Vec2::X * 40.0], RoadProfile::lane(), 1.0);
         editor.selection = Selection::Road(0);
-        drag(&mut editor, &mut terrain, Vec2::Y * 12.0);
+        drag(&mut editor, &mut terrain, Vec2::Y * 12.0, false);
         assert_eq!(editor.selection, Selection::Via(0, 0));
         assert_eq!(terrain.road_plan.roads[0].via, [Vec2::Y * 12.0]);
         editor.selection.delete(&mut terrain);
         assert!(terrain.road_plan.roads[0].via.is_empty());
+    }
+
+    #[test]
+    fn arrows_are_pulled_by_their_tip() {
+        let mut terrain = flat();
+        terrain
+            .road_plan
+            .draw(&[Vec2::X * -40.0, Vec2::X * 40.0], RoadProfile::lane(), 1.0);
+        let mut editor = Editor {
+            selection: Selection::Road(0),
+            ..default()
+        };
+        // One at each end, towards the road.
+        let shown = arrows(editor.selection, &terrain);
+        assert_eq!(
+            shown,
+            [Selection::Arrow(0, 0, true), Selection::Arrow(0, 1, false)]
+        );
+        assert!(position(shown[1], &terrain).unwrap().x < 40.0);
+
+        editor.selection = shown[1];
+        drag(&mut editor, &mut terrain, Vec2::new(40.0, 20.0), false);
+        assert_eq!(position(shown[1], &terrain), Some(Vec2::new(40.0, 20.0)));
+        assert_eq!(terrain.road_plan.roads[0].tangent(1), Some(Vec2::Y * -20.0));
+        // By steps of 15 degrees.
+        drag(&mut editor, &mut terrain, Vec2::new(41.0, 20.0), true);
+        let arrow = position(shown[1], &terrain).unwrap() - Vec2::X * 40.0;
+        assert!((degrees(arrow) + 90.0).abs() < 1e-3);
+        editor.selection.delete(&mut terrain);
+        assert!(terrain.road_plan.roads[0].tangents.is_empty());
+    }
+
+    #[test]
+    fn picking_follows_the_filter() {
+        let mut terrain = flat();
+        terrain
+            .road_plan
+            .draw(&[Vec2::X * -40.0, Vec2::X * 40.0], RoadProfile::lane(), 1.0);
+        terrain.props.push(Prop {
+            asset: "cabin.glb".into(),
+            ..default()
+        });
+        let pick = |filter: &Filter| {
+            pick(
+                Selection::Nothing,
+                &terrain,
+                filter,
+                Some(Vec2::ZERO),
+                Some(Vec2::ZERO),
+                Some,
+            )
+        };
+        let mut filter = Filter::default();
+        assert_eq!(pick(&filter), Selection::Prop(0));
+        filter.only(Kind::Roads);
+        assert_eq!(pick(&filter), Selection::Road(0));
+        filter.only(Kind::Landforms);
+        assert_eq!(pick(&filter), Selection::Nothing);
     }
 }

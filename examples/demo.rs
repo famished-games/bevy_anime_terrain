@@ -13,7 +13,7 @@ use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     light::CascadeShadowConfigBuilder,
     prelude::*,
-    render::view::screenshot::{save_to_disk, Screenshot, ScreenshotCaptured},
+    render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
     window::PresentMode,
 };
 use bevy_anime_terrain::prelude::*;
@@ -54,10 +54,16 @@ fn roads() -> AnimeTerrain {
         .roundabout(16.0, [-90.0, 0.0, 90.0]);
 
     // The town: a street, a crossroads, a T junction.
-    let [up, ahead, down] =
-        roads.road(east.with_profile(street)).straight(34.0).crossroads();
+    let [up, ahead, down] = roads
+        .road(east.with_profile(street))
+        .straight(34.0)
+        .crossroads();
     let [up_left, up_right] = roads.road(up).straight(40.0).t_junction();
-    roads.road(up_right).straight(16.0).right(60.0, 14.0).dead_end(8.0);
+    roads
+        .road(up_right)
+        .straight(16.0)
+        .right(60.0, 14.0)
+        .dead_end(8.0);
     // Back to the roundabout.
     roads.road(north).connect(up_left.with_profile(country));
 
@@ -67,15 +73,26 @@ fn roads() -> AnimeTerrain {
         .straight(34.0)
         .side_road_right();
     roads.road(on).straight(60.0);
-    roads.road(side.with_profile(RoadProfile::lane())).straight(10.0).left(40.0, 25.0).straight(60.0);
+    roads
+        .road(side.with_profile(RoadProfile::lane()))
+        .straight(10.0)
+        .left(40.0, 25.0)
+        .straight(60.0);
 
     // A fork, whose branches come back to the crossroads and leave the map.
-    let [out, back] =
-        roads.road(south).straight(12.0).left(30.0, 40.0).junction([25.0, -35.0]);
+    let [out, back] = roads
+        .road(south)
+        .straight(12.0)
+        .left(30.0, 40.0)
+        .junction([25.0, -35.0]);
     roads.road(out).straight(80.0);
     roads.road(back).connect(down.with_profile(country));
 
-    AnimeTerrain { grass: GrassSource::Everywhere, roads, ..default() }
+    AnimeTerrain {
+        grass: GrassSource::Everywhere,
+        roads,
+        ..default()
+    }
 }
 
 #[derive(Resource)]
@@ -88,8 +105,15 @@ impl CurrentScene {
     fn terrain(&self) -> AnimeTerrain {
         let scene = SCENES[self.index].0();
         // Mountains and islands need their room.
-        let least = if self.index == ROADS { 260.0 } else { scene.size.x };
-        AnimeTerrain { size: Vec2::splat(self.size.max(least)), ..scene }
+        let least = if self.index == ROADS {
+            260.0
+        } else {
+            scene.size.x
+        };
+        AnimeTerrain {
+            size: Vec2::splat(self.size.max(least)),
+            ..scene
+        }
     }
 
     fn style(&self) -> AnimeTerrainStyle {
@@ -116,14 +140,18 @@ fn main() {
     };
     let mut app = App::new();
     app.add_plugins((
-        DefaultPlugins.set(WindowPlugin { primary_window: Some(window), ..default() }),
+        DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(window),
+            ..default()
+        }),
         FrameTimeDiagnosticsPlugin::default(),
         AnimeTerrainPlugin,
     ))
     .add_systems(Startup, setup)
     .add_systems(Update, (walk, orbit, paint, keys, place_cube, show_fps));
     if let Some(path) = shot {
-        app.insert_resource(Shot(path)).add_systems(Update, take_shot);
+        app.insert_resource(Shot(path))
+            .add_systems(Update, take_shot);
     }
     app.run();
 }
@@ -140,7 +168,12 @@ impl Orbit {
     fn looking(eye: Vec3, target: Vec3) -> Self {
         let d = eye - target;
         let distance = d.length();
-        Self { target, distance, yaw: d.x.atan2(d.z), pitch: (d.y / distance).asin() }
+        Self {
+            target,
+            distance,
+            yaw: d.x.atan2(d.z),
+            pitch: (d.y / distance).asin(),
+        }
     }
 }
 
@@ -155,16 +188,31 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let scene = env::var("SCENE").ok().and_then(|s| s.parse().ok()).unwrap_or(0) % SCENES.len();
-    let size = env::var("SIZE").ok().and_then(|s| s.parse().ok()).unwrap_or(SIZES[0]);
+    let scene = env::var("SCENE")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0)
+        % SCENES.len();
+    let size = env::var("SIZE")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(SIZES[0]);
     let current = CurrentScene { index: scene, size };
     commands.insert_resource(ClearColor(current.style().haze));
     commands.spawn((current.terrain(), current.style()));
     commands.insert_resource(current);
 
     commands.spawn((
-        DirectionalLight { shadow_maps_enabled: true, illuminance: 6000.0, ..default() },
-        CascadeShadowConfigBuilder { maximum_distance: 120.0, ..default() }.build(),
+        DirectionalLight {
+            shadow_maps_enabled: true,
+            illuminance: 6000.0,
+            ..default()
+        },
+        CascadeShadowConfigBuilder {
+            maximum_distance: 120.0,
+            ..default()
+        }
+        .build(),
         Transform::from_xyz(-6.0, 6.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     commands.spawn((
@@ -176,7 +224,11 @@ fn setup(
             reflectance: 0.0,
             ..default()
         })),
-        if scene < MEADOWS { Visibility::Inherited } else { Visibility::Hidden },
+        if scene < MEADOWS {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        },
         Transform::from_xyz(5.0, 0.0, 6.0).with_rotation(Quat::from_rotation_y(0.5)),
     ));
 
@@ -190,7 +242,10 @@ fn setup(
     commands.spawn((
         Camera3d::default(),
         Tonemapping::Linear,
-        AmbientLight { brightness: 900.0, ..default() },
+        AmbientLight {
+            brightness: 900.0,
+            ..default()
+        },
         orbit,
     ));
 
@@ -203,12 +258,22 @@ fn setup(
                  6: roads    7: mountains    8: islands    9: winter\n\
                  R: new terrain    G: size of the terrain (100 m, 1 km, 3 km)",
             ),
-            Node { position_type: PositionType::Absolute, top: px(10), left: px(10), ..default() },
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(10),
+                left: px(10),
+                ..default()
+            },
         ));
         commands.spawn((
             Fps,
             Text::default(),
-            Node { position_type: PositionType::Absolute, top: px(10), right: px(10), ..default() },
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(10),
+                right: px(10),
+                ..default()
+            },
         ));
     }
 }
@@ -220,9 +285,7 @@ fn walk(
     time: Res<Time>,
     terrain: Option<Single<&TerrainData>>,
 ) {
-    let axis = |plus, minus| {
-        f32::from(keyboard.pressed(plus)) - f32::from(keyboard.pressed(minus))
-    };
+    let axis = |plus, minus| f32::from(keyboard.pressed(plus)) - f32::from(keyboard.pressed(minus));
     let step = Vec3::new(
         axis(KeyCode::ArrowRight, KeyCode::ArrowLeft),
         0.0,
@@ -274,13 +337,23 @@ fn paint(
     }
     let (camera, view) = *camera;
     let (mut data, transform) = terrain.into_inner();
-    let Some(cursor) = window.cursor_position() else { return };
-    let Ok(ray) = camera.viewport_to_world(view, cursor) else { return };
+    let Some(cursor) = window.cursor_position() else {
+        return;
+    };
+    let Ok(ray) = camera.viewport_to_world(view, cursor) else {
+        return;
+    };
     let to_local = transform.affine().inverse();
-    let Ok(direction) = Dir3::new(to_local.transform_vector3(*ray.direction)) else { return };
+    let Ok(direction) = Dir3::new(to_local.transform_vector3(*ray.direction)) else {
+        return;
+    };
     let local = Ray3d::new(to_local.transform_point3(ray.origin), direction);
     if let Some(hit) = data.raycast(local, 400.0) {
-        let sign = if keyboard.pressed(KeyCode::ShiftLeft) { -1.0 } else { 1.0 };
+        let sign = if keyboard.pressed(KeyCode::ShiftLeft) {
+            -1.0
+        } else {
+            1.0
+        };
         data.paint(hit.xz(), 2.0, sign * 5.0 * time.delta_secs());
     }
 }
@@ -297,14 +370,22 @@ fn keys(
         terrain.seed += 1;
     }
     use KeyCode::{Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9};
-    let digits = [Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9];
+    let digits = [
+        Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9,
+    ];
     let previous = current.index;
     let resize = keyboard.just_pressed(KeyCode::KeyG);
     if resize {
-        let next = SIZES.iter().position(|size| *size > current.size).unwrap_or(0);
+        let next = SIZES
+            .iter()
+            .position(|size| *size > current.size)
+            .unwrap_or(0);
         current.size = SIZES[next];
     }
-    if let Some(next) = digits.into_iter().position(|key| keyboard.just_pressed(key)) {
+    if let Some(next) = digits
+        .into_iter()
+        .position(|key| keyboard.just_pressed(key))
+    {
         current.index = next;
     } else if !resize {
         return;
@@ -315,7 +396,11 @@ fn keys(
     if resize || current.index != previous && current.index.max(previous) >= MEADOWS {
         *terrain = current.terrain();
     }
-    **cube = if current.index < MEADOWS { Visibility::Inherited } else { Visibility::Hidden };
+    **cube = if current.index < MEADOWS {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
 }
 
 /// Keeps the cube on the ground, as a game would do with a character.
@@ -327,7 +412,9 @@ fn place_cube(
 }
 
 fn show_fps(diagnostics: Res<DiagnosticsStore>, mut text: Single<&mut Text, With<Fps>>) {
-    if let Some(fps) = diagnostics.get(&FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.smoothed())
+    if let Some(fps) = diagnostics
+        .get(&FrameTimeDiagnosticsPlugin::FPS)
+        .and_then(|d| d.smoothed())
     {
         text.0 = format!("{fps:.0} FPS");
     }
@@ -353,13 +440,17 @@ fn take_shot(
         }
     }
     if *frames == 400 {
-        let fps = diagnostics.get(&FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.smoothed());
+        let fps = diagnostics
+            .get(&FrameTimeDiagnosticsPlugin::FPS)
+            .and_then(|d| d.smoothed());
         info!("frame rate without vsync: {:.0}", fps.unwrap_or(0.0));
         commands
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(shot.0.clone()))
-            .observe(|_: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
-                exit.write(AppExit::Success);
-            });
+            .observe(
+                |_: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
+                    exit.write(AppExit::Success);
+                },
+            );
     }
 }

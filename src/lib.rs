@@ -15,22 +15,28 @@
 //! The shaders output final colours: give the camera `Tonemapping::Linear`,
 //! or a tone curve will wash them out.
 
+mod art;
 mod cull;
 mod data;
 mod edits;
 mod file;
 mod generate;
 mod ground;
+mod horizon;
+mod inspect;
 mod landforms;
 mod material;
 mod noise;
+mod pictures;
 mod plants;
 mod props;
 mod road_mesh;
 mod road_plan;
 mod roads;
 mod site;
+mod sky;
 mod style;
+mod trees;
 mod upload;
 
 use std::{fmt, sync::Arc};
@@ -41,24 +47,29 @@ use bevy::{
 };
 use serde::{Deserialize, Serialize};
 
+pub use art::TerrainArt;
 pub use data::TerrainData;
-pub use edits::{blend_surface, brush_falloff, EditGrid, EditValue, Surface, SurfaceWeights};
+pub use edits::{EditGrid, EditValue, Surface, SurfaceWeights, blend_surface, brush_falloff};
 pub use file::{TerrainFile, TerrainFileError, TerrainScene};
+pub use horizon::Horizon;
+pub use inspect::TerrainView;
 pub use landforms::{Landform, LandformKind};
 pub use material::GroundMaterial;
 pub use noise::{fbm, noise};
+pub use pictures::draw_plant;
 pub use props::Prop;
 pub use road_mesh::RoadMaterial;
 pub use road_plan::{PlanHit, PlanNode, PlanNodeKind, PlanRoad, RoadPlan};
-pub use roads::{CenterLine, RoadEnd, RoadNetwork, RoadPen, RoadProfile};
+pub use roads::{CenterLine, GuardRails, RoadEnd, RoadNetwork, RoadPen, RoadProfile};
 pub use style::AnimeTerrainStyle;
+pub use trees::{Crown, TreeDesign, TreeDetail};
 
 pub mod prelude {
     pub use crate::{
-        AnimeTerrain, AnimeTerrainPlugin, AnimeTerrainStyle, CenterLine, GrassSource, Habitat,
-        HeightSource, Landform, LandformKind, PlantMesh, Prop, RoadEnd, RoadNetwork, RoadPlan,
-        RoadProfile, ScatterLayer, Shading, Surface, SurfaceRules, TerrainData, TerrainFile,
-        TerrainScene,
+        AnimeTerrain, AnimeTerrainPlugin, AnimeTerrainStyle, CenterLine, GrassSource, GuardRails,
+        Habitat, HeightSource, Horizon, Landform, LandformKind, PlantMesh, Prop, RoadEnd,
+        RoadNetwork, RoadPlan, RoadProfile, ScatterLayer, Shading, Surface, SurfaceRules,
+        TerrainData, TerrainFile, TerrainScene, TerrainView, TreeDesign,
     };
 }
 
@@ -68,10 +79,14 @@ impl Plugin for AnimeTerrainPlugin {
     fn build(&self, app: &mut App) {
         load_shader_library!(app, "shaders/common.wesl");
         load_shader_library!(app, "shaders/plant_field.wesl");
+        load_shader_library!(app, "shaders/inspect.wesl");
+        embedded_asset!(app, "shaders/inspect_mesh.wesl");
         embedded_asset!(app, "shaders/ground.wesl");
         embedded_asset!(app, "shaders/cull.wesl");
         embedded_asset!(app, "shaders/road.wesl");
         embedded_asset!(app, "shaders/plant.wesl");
+        embedded_asset!(app, "shaders/plant_shadow.wesl");
+        embedded_asset!(app, "shaders/sky.wesl");
         embedded_asset!(app, "meshes/grass.glb");
         embedded_asset!(app, "meshes/grass_far.glb");
         embedded_asset!(app, "meshes/flower.glb");
@@ -92,21 +107,31 @@ impl Plugin for AnimeTerrainPlugin {
         app.add_plugins((
             MaterialPlugin::<GroundMaterial>::default(),
             MaterialPlugin::<RoadMaterial>::default(),
+            MaterialPlugin::<sky::SkyMaterial>::default(),
+            MaterialPlugin::<inspect::InspectMaterial>::default(),
             cull::plugin,
             upload::plugin,
         ))
         .init_resource::<BuiltinPlants>()
+        .init_resource::<TerrainView>()
+        .init_resource::<TerrainArt>()
         .init_resource::<plants::PlantFiles>()
         .init_asset::<TerrainFile>()
         .init_asset_loader::<file::TerrainFileLoader>()
         .add_systems(
             PostUpdate,
             (
+                inspect::check_view,
+                inspect::cover_meshes,
                 file::spawn_scenes,
                 generate::mark_changed,
                 generate::start_builds,
                 generate::finish_builds,
-                (generate::apply_painting, generate::apply_style, props::place_props),
+                (
+                    generate::apply_painting,
+                    generate::apply_style,
+                    props::place_props,
+                ),
                 ground::refine_ground,
             )
                 .chain()
@@ -205,12 +230,18 @@ impl Default for AnimeTerrain {
         Self {
             size: Vec2::splat(100.0),
             seed: 1,
-            height: HeightSource::Hills { amplitude: 7.0, wavelength: 45.0 },
+            height: HeightSource::Hills {
+                amplitude: 7.0,
+                wavelength: 45.0,
+            },
             landforms: Vec::new(),
             cliffs: 0.0,
             cliff_height: 9.0,
             sculpt: EditGrid::new(1.0),
-            grass: GrassSource::Paths { width: 2.6, spacing: 38.0 },
+            grass: GrassSource::Paths {
+                width: 2.6,
+                spacing: 38.0,
+            },
             max_grass_slope: 0.85,
             surfaces: SurfaceRules::default(),
             paint: EditGrid::new(0.5),
@@ -242,10 +273,19 @@ impl AnimeTerrain {
     /// A sea of red poppies. Goes with [`AnimeTerrainStyle::poppies`].
     pub fn poppy_field() -> Self {
         Self {
-            height: HeightSource::Hills { amplitude: 5.0, wavelength: 55.0 },
-            grass: GrassSource::Paths { width: 1.7, spacing: 62.0 },
+            height: HeightSource::Hills {
+                amplitude: 5.0,
+                wavelength: 55.0,
+            },
+            grass: GrassSource::Paths {
+                width: 1.7,
+                spacing: 62.0,
+            },
             layers: vec![
-                ScatterLayer { density: 12.0, ..ScatterLayer::grass() },
+                ScatterLayer {
+                    density: 12.0,
+                    ..ScatterLayer::grass()
+                },
                 ScatterLayer::poppies(),
             ],
             relief_size: 8.0,
@@ -257,7 +297,10 @@ impl AnimeTerrain {
     pub fn mountains() -> Self {
         Self {
             size: Vec2::splat(600.0),
-            height: HeightSource::Mountains { amplitude: 130.0, wavelength: 260.0 },
+            height: HeightSource::Mountains {
+                amplitude: 130.0,
+                wavelength: 260.0,
+            },
             // Whatever the seed, there are summits to look at.
             landforms: vec![
                 Landform {
@@ -273,14 +316,28 @@ impl AnimeTerrain {
             ],
             cliffs: 0.55,
             cliff_height: 14.0,
-            grass: GrassSource::Paths { width: 2.4, spacing: 90.0 },
+            grass: GrassSource::Paths {
+                width: 2.4,
+                spacing: 90.0,
+            },
             max_grass_slope: 0.8,
-            surfaces: SurfaceRules { rock_slope: Some(0.72), snow_line: Some(62.0), beach: 0.0 },
+            surfaces: SurfaceRules {
+                rock_slope: Some(0.72),
+                snow_line: Some(62.0),
+                beach: 0.0,
+            },
             layers: vec![
                 ScatterLayer::grass(),
                 ScatterLayer::flowers(),
-                ScatterLayer { habitat: Habitat::Grass, ..ScatterLayer::pines() },
-                ScatterLayer { habitat: Habitat::Snow, density: 0.012, ..ScatterLayer::snowy_pines() },
+                ScatterLayer {
+                    habitat: Habitat::Grass,
+                    ..ScatterLayer::spruces()
+                },
+                ScatterLayer {
+                    habitat: Habitat::Snow,
+                    density: 0.012,
+                    ..ScatterLayer::snowy_pines()
+                },
                 ScatterLayer::rocks(),
             ],
             cell_size: 1.0,
@@ -295,18 +352,34 @@ impl AnimeTerrain {
     pub fn islands() -> Self {
         Self {
             size: Vec2::splat(500.0),
-            height: HeightSource::Islands { amplitude: 34.0, wavelength: 190.0 },
+            height: HeightSource::Islands {
+                amplitude: 34.0,
+                wavelength: 190.0,
+            },
             cliffs: 0.5,
             cliff_height: 8.0,
-            grass: GrassSource::Paths { width: 2.2, spacing: 70.0 },
-            surfaces: SurfaceRules { rock_slope: Some(0.75), snow_line: None, beach: 1.6 },
+            grass: GrassSource::Paths {
+                width: 2.2,
+                spacing: 70.0,
+            },
+            surfaces: SurfaceRules {
+                rock_slope: Some(0.75),
+                snow_line: None,
+                beach: 1.6,
+            },
             water_level: Some(0.0),
             sea: true,
             layers: vec![
                 ScatterLayer::grass(),
                 ScatterLayer::flowers(),
-                ScatterLayer { habitat: Habitat::Grass, ..ScatterLayer::trees() },
-                ScatterLayer { density: 0.012, ..ScatterLayer::rocks() },
+                ScatterLayer {
+                    habitat: Habitat::Grass,
+                    ..ScatterLayer::tree(TreeDesign::default())
+                },
+                ScatterLayer {
+                    density: 0.012,
+                    ..ScatterLayer::rocks()
+                },
             ],
             cell_size: 0.8,
             map_texel: 0.25,
@@ -319,12 +392,27 @@ impl AnimeTerrain {
     pub fn winter() -> Self {
         Self {
             size: Vec2::splat(200.0),
-            height: HeightSource::Hills { amplitude: 10.0, wavelength: 70.0 },
+            height: HeightSource::Hills {
+                amplitude: 10.0,
+                wavelength: 70.0,
+            },
             grass: GrassSource::Everywhere,
-            surfaces: SurfaceRules { rock_slope: Some(0.7), snow_line: Some(-6.0), beach: 0.0 },
+            surfaces: SurfaceRules {
+                rock_slope: Some(0.7),
+                snow_line: Some(-6.0),
+                beach: 0.0,
+            },
             layers: vec![
-                ScatterLayer { density: 12.0, height: 0.34, ..ScatterLayer::grass() },
-                ScatterLayer { coverage: 0.45, patch_size: 30.0, ..ScatterLayer::snowy_pines() },
+                ScatterLayer {
+                    density: 12.0,
+                    height: 0.34,
+                    ..ScatterLayer::grass()
+                },
+                ScatterLayer {
+                    coverage: 0.45,
+                    patch_size: 30.0,
+                    ..ScatterLayer::snowy_pines()
+                },
                 ScatterLayer::rocks(),
             ],
             bare_relief: 0.5,
@@ -343,7 +431,10 @@ impl AnimeTerrain {
                 trench_depth: 1.9,
                 trench_spacing: 60.0,
             },
-            grass: GrassSource::Patches { coverage: 0.3, size: 9.0 },
+            grass: GrassSource::Patches {
+                coverage: 0.3,
+                size: 9.0,
+            },
             max_grass_slope: 0.45,
             water_level: Some(-1.0),
             layers: vec![
@@ -397,11 +488,20 @@ impl SurfaceRules {
 #[derive(Clone, Serialize, Deserialize)]
 pub enum HeightSource {
     Flat,
-    Hills { amplitude: f32, wavelength: f32 },
+    Hills {
+        amplitude: f32,
+        wavelength: f32,
+    },
     /// Ranges of sharp ridges, up to about `amplitude`, and their valleys.
-    Mountains { amplitude: f32, wavelength: f32 },
+    Mountains {
+        amplitude: f32,
+        wavelength: f32,
+    },
     /// Land that rises from [`AnimeTerrain::water_level`], always under it at the border.
-    Islands { amplitude: f32, wavelength: f32 },
+    Islands {
+        amplitude: f32,
+        wavelength: f32,
+    },
     /// Low hills torn by shell holes of all sizes, up to `crater_radius`, and crossed
     /// by winding trenches (none if `trench_depth` is 0). All in metres.
     Battlefield {
@@ -414,7 +514,10 @@ pub enum HeightSource {
     /// Red channel of an image stretched over the terrain, 0 to 1, times `amplitude`.
     /// Use a 16-bit or float image: 8 bits make visible steps. Cannot be saved.
     #[serde(skip)]
-    Image { image: Handle<Image>, amplitude: f32 },
+    Image {
+        image: Handle<Image>,
+        amplitude: f32,
+    },
     /// Any function returning a height in metres. Cannot be saved.
     #[serde(skip)]
     Function(TerrainFunction),
@@ -425,9 +528,15 @@ pub enum GrassSource {
     Nowhere,
     Everywhere,
     /// Grass crossed by winding paths. Both values are in metres.
-    Paths { width: f32, spacing: f32 },
+    Paths {
+        width: f32,
+        spacing: f32,
+    },
     /// Bare ground with patches of grass of about `size` metres.
-    Patches { coverage: f32, size: f32 },
+    Patches {
+        coverage: f32,
+        size: f32,
+    },
     /// Red channel of an image stretched over the terrain: white is grass. Cannot be saved.
     #[serde(skip)]
     Image(Handle<Image>),
@@ -441,16 +550,34 @@ impl PartialEq for HeightSource {
         match (self, other) {
             (Self::Flat, Self::Flat) => true,
             (
-                Self::Hills { amplitude: a, wavelength: b },
-                Self::Hills { amplitude: c, wavelength: d },
+                Self::Hills {
+                    amplitude: a,
+                    wavelength: b,
+                },
+                Self::Hills {
+                    amplitude: c,
+                    wavelength: d,
+                },
             )
             | (
-                Self::Mountains { amplitude: a, wavelength: b },
-                Self::Mountains { amplitude: c, wavelength: d },
+                Self::Mountains {
+                    amplitude: a,
+                    wavelength: b,
+                },
+                Self::Mountains {
+                    amplitude: c,
+                    wavelength: d,
+                },
             )
             | (
-                Self::Islands { amplitude: a, wavelength: b },
-                Self::Islands { amplitude: c, wavelength: d },
+                Self::Islands {
+                    amplitude: a,
+                    wavelength: b,
+                },
+                Self::Islands {
+                    amplitude: c,
+                    wavelength: d,
+                },
             ) => (a, b) == (c, d),
             (
                 Self::Battlefield {
@@ -460,11 +587,33 @@ impl PartialEq for HeightSource {
                     trench_depth: d,
                     trench_spacing: e,
                 },
-                Self::Battlefield { amplitude, wavelength, crater_radius, trench_depth, trench_spacing },
-            ) => (a, b, c, d, e) == (amplitude, wavelength, crater_radius, trench_depth, trench_spacing),
-            (Self::Image { image: a, amplitude: b }, Self::Image { image: c, amplitude: d }) => {
-                (a, b) == (c, d)
+                Self::Battlefield {
+                    amplitude,
+                    wavelength,
+                    crater_radius,
+                    trench_depth,
+                    trench_spacing,
+                },
+            ) => {
+                (a, b, c, d, e)
+                    == (
+                        amplitude,
+                        wavelength,
+                        crater_radius,
+                        trench_depth,
+                        trench_spacing,
+                    )
             }
+            (
+                Self::Image {
+                    image: a,
+                    amplitude: b,
+                },
+                Self::Image {
+                    image: c,
+                    amplitude: d,
+                },
+            ) => (a, b) == (c, d),
             (Self::Function(a), Self::Function(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
@@ -475,10 +624,26 @@ impl PartialEq for GrassSource {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Nowhere, Self::Nowhere) | (Self::Everywhere, Self::Everywhere) => true,
-            (Self::Paths { width: a, spacing: b }, Self::Paths { width: c, spacing: d })
-            | (Self::Patches { coverage: a, size: b }, Self::Patches { coverage: c, size: d }) => {
-                (a, b) == (c, d)
-            }
+            (
+                Self::Paths {
+                    width: a,
+                    spacing: b,
+                },
+                Self::Paths {
+                    width: c,
+                    spacing: d,
+                },
+            )
+            | (
+                Self::Patches {
+                    coverage: a,
+                    size: b,
+                },
+                Self::Patches {
+                    coverage: c,
+                    size: d,
+                },
+            ) => (a, b) == (c, d),
             (Self::Image(a), Self::Image(b)) => a == b,
             (Self::Function(a), Self::Function(b)) => Arc::ptr_eq(a, b),
             _ => false,
@@ -544,6 +709,10 @@ pub enum PlantMesh {
     /// colours of the layer. The others keep their base colour, without textures. Without
     /// any material, UV.x selects the colour as below.
     File(String),
+    /// A tree made from a few settings. It comes with its own `middle_mesh`.
+    Design(TreeDesign),
+    /// For `far_mesh` only: a single card, with pictures of `mesh` taken from all around.
+    Picture,
     /// Root at the origin, +Y up, as few triangles as possible. UV.x selects the colour:
     /// 0 = grass, 0.5 = `center`, 1 = `tints`. Cannot be saved.
     #[serde(skip)]
@@ -590,7 +759,7 @@ impl PlantMesh {
             Self::Tree => "tree",
             Self::TreeFar => "tree_far",
             Self::Rock => "rock",
-            Self::File(_) | Self::Custom(_) => "",
+            Self::File(_) | Self::Design(_) | Self::Picture | Self::Custom(_) => "",
         }
     }
 }
@@ -640,12 +809,20 @@ pub enum Shading {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScatterLayer {
+    /// Only there for you to recognise it.
+    pub name: String,
     pub mesh: PlantMesh,
-    /// Cheaper meshes, used beyond about 0.75 and 2.5 times `full_density_distance`.
+    /// Cheaper meshes, used beyond `middle_from` and `far_from`.
     pub middle_mesh: Option<PlantMesh>,
     pub far_mesh: Option<PlantMesh>,
+    /// In metres. By default, about 0.75 and 2.5 times `full_density_distance`.
+    pub middle_from: Option<f32>,
+    pub far_from: Option<f32>,
     pub habitat: Habitat,
     pub shading: Shading,
+    /// Whether its shadow falls on the ground and on the other plants. By default, only
+    /// trees have one.
+    pub shadows: Option<bool>,
     /// Plants per square metre.
     pub density: f32,
     /// Scale of the mesh, vertical and horizontal.
@@ -677,13 +854,23 @@ impl Default for ScatterLayer {
 }
 
 impl ScatterLayer {
+    pub fn casts_shadows(&self) -> bool {
+        use PlantMesh::{DeadTree, Design, Pine, SnowyPine, Tree};
+        let tree = matches!(self.mesh, Design(_) | Tree | Pine | SnowyPine | DeadTree);
+        self.shadows.unwrap_or(tree)
+    }
+
     pub fn grass() -> Self {
         Self {
+            name: String::new(),
             mesh: PlantMesh::Grass,
             middle_mesh: None,
             far_mesh: Some(PlantMesh::GrassFar),
+            middle_from: None,
+            far_from: None,
             habitat: Habitat::Grass,
             shading: Shading::Flat,
+            shadows: None,
             density: 22.0,
             height: 0.48,
             width: 0.55,
@@ -826,6 +1013,41 @@ impl ScatterLayer {
             full_density_distance: 40.0,
             max_distance: 900.0,
             ..Self::objects()
+        }
+    }
+
+    /// A tree of your own: a mesh up close, a simpler one further, and a picture far away.
+    pub fn tree(design: TreeDesign) -> Self {
+        Self {
+            mesh: PlantMesh::Design(design),
+            far_mesh: Some(PlantMesh::Picture),
+            middle_from: Some(45.0),
+            far_from: Some(130.0),
+            max_distance: 2500.0,
+            ..Self::trees()
+        }
+    }
+
+    /// A forest of spruces covered with needles.
+    pub fn spruces() -> Self {
+        let pines = Self::pines();
+        Self {
+            tints: pines.tints,
+            center: pines.center,
+            ..Self::tree(TreeDesign {
+                crown: Crown::Cone,
+                height: 9.5,
+                trunk: 0.9,
+                trunk_radius: 0.18,
+                lean: 0.1,
+                width: 4.2,
+                widest: 0.4,
+                clumps: 8,
+                clump_size: 0.5,
+                roughness: 0.35,
+                leaves: 0.7,
+                seed: 1,
+            })
         }
     }
 

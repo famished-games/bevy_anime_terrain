@@ -40,6 +40,11 @@ struct Style {
     snow_shadow: vec4<f32>,
     sand: vec4<f32>,
     sand_shadow: vec4<f32>,
+    // then how many clouds
+    sky: vec4<f32>,
+    // height of what is painted on the horizon, 0 for nothing, then 1 if it
+    // stands on the sea, 1 if on snow; then what to show, see inspect.wesl
+    horizon: vec4<f32>,
 }
 
 // The baked map: r = grass, g = colour variation, ba = normal xz.
@@ -84,8 +89,21 @@ struct Light {
     direction: vec3<f32>,
 }
 
-// Uses the first directional light of the scene.
-fn sun(normal: vec3<f32>, position: vec3<f32>, frag_coord: vec2<f32>) -> Light {
+// What the drifting clouds let through: 1 in the sun.
+fn cloud_shadow(style: Style, world_xz: vec2<f32>, time: f32) -> f32 {
+    let amount = style.sky.w;
+    if (amount <= 0.0) {
+        return 1.0;
+    }
+    let p = (world_xz - style.wind.xy * style.wind.w * 0.8 * time) / 130.0;
+    let n = value_noise(p) * 0.62 + value_noise(p * 2.3 + 5.0) * 0.28 + value_noise(p * 7.0 + 9.0) * 0.1;
+    let edge = mix(0.86, 0.5, amount);
+    return 1.0 - 0.75 * smoothstep(edge - 0.02, edge + 0.02, n);
+}
+
+// Uses the first directional light of the scene. Shadows are looked for `away` metres
+// closer to the sun, for what must not be in its own.
+fn sun(normal: vec3<f32>, position: vec3<f32>, frag_coord: vec2<f32>, away: f32) -> Light {
     var light: Light;
     light.value = 0.5;
     light.shadow = 1.0;
@@ -98,9 +116,11 @@ fn sun(normal: vec3<f32>, position: vec3<f32>, frag_coord: vec2<f32>) -> Light {
         light.value = dot(normal, direction) - direction.y + 0.5;
         light.tint = color / max(max(color.r, max(color.g, color.b)), 1e-5);
         if ((lights.directional_lights[0].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u) {
+            let at = vec4<f32>(position + direction * away, 1.0);
+            // Of the same sharpness as around the plant.
             let view_z = (view.view_from_world * vec4<f32>(position, 1.0)).z;
             light.shadow = fetch_directional_shadow(
-                0u, vec4<f32>(position, 1.0), vec3<f32>(0.0, 1.0, 0.0), view_z, frag_coord);
+                0u, at, vec3<f32>(0.0, 1.0, 0.0), view_z, frag_coord);
         }
     }
     return light;

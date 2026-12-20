@@ -10,8 +10,8 @@ use bevy::{
 };
 
 use crate::{
-    plants::{distance_to_box, local_cameras, Cameras},
     TerrainData,
+    plants::{Cameras, distance_to_box, local_cameras},
 };
 
 /// Side of a tile, in cells of the height grid. Larger on large terrains, to keep
@@ -47,7 +47,10 @@ impl GroundTile {
         tiles
             .map(|tile| {
                 let min = tile * side;
-                let cells = URect { min, max: (min + side).min(data.cells) };
+                let cells = URect {
+                    min,
+                    max: (min + side).min(data.cells),
+                };
                 let mut tile = Self {
                     cells,
                     low: Vec3::ZERO,
@@ -57,7 +60,11 @@ impl GroundTile {
                     stale: false,
                 };
                 tile.measure(data);
-                Self { step: tile.coarsest, stale: false, ..tile }
+                Self {
+                    step: tile.coarsest,
+                    stale: false,
+                    ..tile
+                }
             })
             .collect()
     }
@@ -70,8 +77,14 @@ impl GroundTile {
     /// Takes a change of the ground into account.
     pub(crate) fn measure(&mut self, data: &TerrainData) {
         let heights = data.height_range(self.cells);
-        let (a, b) = (data.vertex_position(self.cells.min), data.vertex_position(self.cells.max));
-        (self.low, self.high) = (Vec3::new(a.x, heights.x, a.y), Vec3::new(b.x, heights.y, b.y));
+        let (a, b) = (
+            data.vertex_position(self.cells.min),
+            data.vertex_position(self.cells.max),
+        );
+        (self.low, self.high) = (
+            Vec3::new(a.x, heights.x, a.y),
+            Vec3::new(b.x, heights.y, b.y),
+        );
         // Larger quads would cut through the roads.
         let road = data.roads.as_ref().is_some_and(|roads| roads.touches(a, b));
         self.coarsest = if road { ROAD_COARSEST } else { COARSEST };
@@ -92,7 +105,7 @@ impl GroundTile {
 
         let (mut positions, mut normals, mut uvs) = (vec![], vec![], vec![]);
         // Height of the bed, which the shader compares to the water level whatever
-        // the transform of the terrain.
+        // the transform of the terrain, then the level of detail.
         let mut beds = vec![];
         let mut vertex = |x: u32, z: u32, drop: f32| {
             let p = data.vertex_position(UVec2::new(x, z));
@@ -100,7 +113,7 @@ impl GroundTile {
             positions.push([p.x, height - drop, p.y]);
             normals.push(data.vertex_normal(x, z).to_array());
             uvs.push((p / data.size() + 0.5).to_array());
-            beds.push([height, 0.0]);
+            beds.push([height, (step as f32).log2()]);
         };
         for z in &zs {
             for x in &xs {
@@ -133,12 +146,15 @@ impl GroundTile {
             let (a, b) = (border[k as usize], border[next as usize]);
             indices.extend([a, b, skirt + k, b, skirt + next, skirt + k]);
         }
-        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, beds)
-            .with_inserted_indices(Indices::U32(indices))
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, beds)
+        .with_inserted_indices(Indices::U32(indices))
     }
 }
 
@@ -161,7 +177,8 @@ pub(crate) fn refine_ground(
         if eyes.is_empty() {
             continue;
         }
-        let width = tile_side(data.cells) as f32 * (data.size() / data.cells.as_vec2()).max_element();
+        let width =
+            tile_side(data.cells) as f32 * (data.size() / data.cells.as_vec2()).max_element();
         let mut late: Vec<_> = children
             .iter()
             .filter_map(|child| {
@@ -170,8 +187,7 @@ pub(crate) fn refine_ground(
                 let step_at = |distance| step_at(distance, width).min(tile.coarsest);
                 let step = step_at(distance);
                 // Only coarsen once well inside the next level, to avoid flickering.
-                let stale =
-                    tile.stale || step < tile.step || step_at(distance * 0.85) > tile.step;
+                let stale = tile.stale || step < tile.step || step_at(distance * 0.85) > tile.step;
                 stale.then_some((distance, child, step))
             })
             .collect();
@@ -180,7 +196,9 @@ pub(crate) fn refine_ground(
             if start.elapsed() > BUDGET {
                 return;
             }
-            let Ok((mut tile, mut mesh)) = tiles.get_mut(child) else { continue };
+            let Ok((mut tile, mut mesh)) = tiles.get_mut(child) else {
+                continue;
+            };
             (tile.step, tile.stale) = (step, false);
             mesh.0 = meshes.add(tile.mesh(data, step));
         }
@@ -193,18 +211,30 @@ const SEA: f32 = 4000.0;
 /// One flat sheet, which the ground cuts along the shores.
 pub(crate) fn water_mesh(data: &TerrainData, level: f32) -> Mesh {
     let half = data.size() * 0.5;
-    let beyond = if data.sea { SEA / data.size() } else { Vec2::ZERO };
+    let beyond = if data.sea {
+        SEA / data.size()
+    } else {
+        Vec2::ZERO
+    };
     let (a, b) = (-beyond, 1.0 + beyond);
     let corners = [[a.x, a.y], [a.x, b.y], [b.x, a.y], [b.x, b.y]];
-    let position =
-        |uv: [f32; 2]| [(uv[0] * 2.0 - 1.0) * half.x, level, (uv[1] * 2.0 - 1.0) * half.y];
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, corners.map(position).to_vec())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 4])
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, corners.to_vec())
-        // Deep enough for the ground shader to see nothing but water.
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, vec![[level - 1.0, 0.0]; 4])
-        .with_inserted_indices(Indices::U32(vec![0, 1, 2, 2, 1, 3]))
+    let position = |uv: [f32; 2]| {
+        [
+            (uv[0] * 2.0 - 1.0) * half.x,
+            level,
+            (uv[1] * 2.0 - 1.0) * half.y,
+        ]
+    };
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, corners.map(position).to_vec())
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 4])
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, corners.to_vec())
+    // Deep enough for the ground shader to see nothing but water.
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, vec![[level - 1.0, 0.0]; 4])
+    .with_inserted_indices(Indices::U32(vec![0, 1, 2, 2, 1, 3]))
 }
 
 #[cfg(test)]
@@ -227,7 +257,12 @@ mod tests {
             for step in [1, 2, 4, 8, 16, COARSEST] {
                 let mesh = tile.mesh(&data, step);
                 let vertices = mesh.count_vertices() as u32;
-                assert!(mesh.indices().unwrap().iter().all(|i| (i as u32) < vertices));
+                assert!(
+                    mesh.indices()
+                        .unwrap()
+                        .iter()
+                        .all(|i| (i as u32) < vertices)
+                );
             }
         }
     }

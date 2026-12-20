@@ -3,6 +3,8 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::Horizon;
+
 /// Colours, cel shading, wind and haze of an [`AnimeTerrain`](crate::AnimeTerrain).
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -66,6 +68,15 @@ pub struct AnimeTerrainStyle {
     pub haze: Color,
     /// Distances at which the haze starts and is complete.
     pub haze_range: Vec2,
+    /// Colour of the sky overhead; it fades to `haze` at the horizon. Transparent for no
+    /// sky at all: the `ClearColor`, or a sky of your own, then shows.
+    pub sky: Color,
+    /// How many clouds there are, from 0 to 1. Their shadows drift over the ground.
+    pub clouds: f32,
+    /// What is seen beyond the edges of the map, in the haze.
+    pub horizon: Horizon,
+    /// How high it stands: 1 as painted.
+    pub horizon_height: f32,
 }
 
 impl Default for AnimeTerrainStyle {
@@ -78,16 +89,25 @@ impl AnimeTerrainStyle {
     /// Saturated greens and a sand path.
     pub fn meadow() -> Self {
         Self {
-            grass: [Color::srgb_u8(0x3F, 0x9A, 0x3C), Color::srgb_u8(0x78, 0xBE, 0x26)],
+            grass: [
+                Color::srgb_u8(0x3F, 0x9A, 0x3C),
+                Color::srgb_u8(0x78, 0xBE, 0x26),
+            ],
             grass_shadow: Color::srgb_u8(0x14, 0x63, 0x3A),
             grass_highlight: Color::srgb_u8(0x9F, 0xD8, 0x32),
-            dirt: [Color::srgb_u8(0xCF, 0xC5, 0x92), Color::srgb_u8(0xBF, 0xAE, 0x78)],
+            dirt: [
+                Color::srgb_u8(0xCF, 0xC5, 0x92),
+                Color::srgb_u8(0xBF, 0xAE, 0x78),
+            ],
             dirt_shadow: Color::srgb_u8(0x8C, 0x84, 0x60),
             wetness: 0.0,
             water: Color::srgb_u8(0x3E, 0x8F, 0xB0),
             shallow_water: Color::srgb_u8(0x7A, 0xD6, 0xCC),
             foam: Color::srgb_u8(0xF6, 0xFC, 0xFA),
-            rock: [Color::srgb_u8(0xA3, 0x9C, 0x93), Color::srgb_u8(0xBE, 0xB5, 0xA6)],
+            rock: [
+                Color::srgb_u8(0xA3, 0x9C, 0x93),
+                Color::srgb_u8(0xBE, 0xB5, 0xA6),
+            ],
             rock_shadow: Color::srgb_u8(0x5C, 0x5E, 0x72),
             snow: Color::srgb_u8(0xF3, 0xF7, 0xFB),
             snow_shadow: Color::srgb_u8(0x9D, 0xB6, 0xDB),
@@ -110,16 +130,26 @@ impl AnimeTerrainStyle {
             wind_shade: 0.22,
             haze: Color::srgb_u8(0xA9, 0xD6, 0xEA),
             haze_range: Vec2::new(60.0, 260.0),
+            sky: Color::srgb_u8(0x2F, 0x86, 0xD6),
+            clouds: 0.5,
+            horizon: Horizon::Hills,
+            horizon_height: 1.0,
         }
     }
 
     /// Yellow-green grass under a bright sun.
     pub fn sunny() -> Self {
         Self {
-            grass: [Color::srgb_u8(0xA9, 0xB5, 0x3C), Color::srgb_u8(0xCC, 0xD5, 0x30)],
+            grass: [
+                Color::srgb_u8(0xA9, 0xB5, 0x3C),
+                Color::srgb_u8(0xCC, 0xD5, 0x30),
+            ],
             grass_shadow: Color::srgb_u8(0x49, 0x67, 0x4F),
             grass_highlight: Color::srgb_u8(0xE2, 0xE2, 0x4E),
-            dirt: [Color::srgb_u8(0xD9, 0xC0, 0x8A), Color::srgb_u8(0xC6, 0xA6, 0x6C)],
+            dirt: [
+                Color::srgb_u8(0xD9, 0xC0, 0x8A),
+                Color::srgb_u8(0xC6, 0xA6, 0x6C),
+            ],
             dirt_shadow: Color::srgb_u8(0x8A, 0x78, 0x5C),
             ..Self::meadow()
         }
@@ -128,7 +158,10 @@ impl AnimeTerrainStyle {
     /// Muted greens which let the red of poppies stand out.
     pub fn poppies() -> Self {
         Self {
-            grass: [Color::srgb_u8(0x4C, 0x86, 0x3A), Color::srgb_u8(0x86, 0xA8, 0x3C)],
+            grass: [
+                Color::srgb_u8(0x4C, 0x86, 0x3A),
+                Color::srgb_u8(0x86, 0xA8, 0x3C),
+            ],
             grass_shadow: Color::srgb_u8(0x24, 0x52, 0x3A),
             grass_highlight: Color::srgb_u8(0xB4, 0xC8, 0x50),
             wind_shade: 0.16,
@@ -139,10 +172,16 @@ impl AnimeTerrainStyle {
     /// Soaked mud and dead grass under a dirty sky.
     pub fn battlefield() -> Self {
         Self {
-            grass: [Color::srgb_u8(0x54, 0x4C, 0x36), Color::srgb_u8(0x68, 0x5B, 0x40)],
+            grass: [
+                Color::srgb_u8(0x54, 0x4C, 0x36),
+                Color::srgb_u8(0x68, 0x5B, 0x40),
+            ],
             grass_shadow: Color::srgb_u8(0x2C, 0x28, 0x22),
             grass_highlight: Color::srgb_u8(0x80, 0x70, 0x4E),
-            dirt: [Color::srgb_u8(0x5E, 0x4C, 0x3A), Color::srgb_u8(0x50, 0x40, 0x32)],
+            dirt: [
+                Color::srgb_u8(0x5E, 0x4C, 0x3A),
+                Color::srgb_u8(0x50, 0x40, 0x32),
+            ],
             dirt_shadow: Color::srgb_u8(0x2E, 0x26, 0x22),
             softness: 0.035,
             asphalt: Color::srgb_u8(0x55, 0x52, 0x50),
@@ -153,6 +192,9 @@ impl AnimeTerrainStyle {
             wind_speed: 7.0,
             haze: Color::srgb_u8(0x8E, 0x88, 0x7C),
             haze_range: Vec2::new(8.0, 95.0),
+            sky: Color::srgb_u8(0x6C, 0x6A, 0x68),
+            clouds: 0.9,
+            horizon: Horizon::None,
             ..Self::meadow()
         }
     }
@@ -160,13 +202,22 @@ impl AnimeTerrainStyle {
     /// Mountain pastures under a clear, cold sky.
     pub fn alpine() -> Self {
         Self {
-            grass: [Color::srgb_u8(0x4F, 0x9A, 0x4A), Color::srgb_u8(0x8C, 0xBE, 0x4A)],
+            grass: [
+                Color::srgb_u8(0x4F, 0x9A, 0x4A),
+                Color::srgb_u8(0x8C, 0xBE, 0x4A),
+            ],
             grass_shadow: Color::srgb_u8(0x23, 0x5E, 0x4C),
             grass_highlight: Color::srgb_u8(0xB4, 0xDC, 0x62),
-            dirt: [Color::srgb_u8(0xB4, 0xA5, 0x86), Color::srgb_u8(0xA0, 0x90, 0x72)],
+            dirt: [
+                Color::srgb_u8(0xB4, 0xA5, 0x86),
+                Color::srgb_u8(0xA0, 0x90, 0x72),
+            ],
             dirt_shadow: Color::srgb_u8(0x6C, 0x68, 0x66),
             haze: Color::srgb_u8(0xB9, 0xDA, 0xF2),
             haze_range: Vec2::new(180.0, 900.0),
+            sky: Color::srgb_u8(0x2A, 0x78, 0xC8),
+            clouds: 0.45,
+            horizon: Horizon::Mountains,
             ..Self::meadow()
         }
     }
@@ -174,14 +225,26 @@ impl AnimeTerrainStyle {
     /// Turquoise water and warm sand.
     pub fn coast() -> Self {
         Self {
-            grass: [Color::srgb_u8(0x5C, 0xA8, 0x3E), Color::srgb_u8(0x9C, 0xC8, 0x3A)],
+            grass: [
+                Color::srgb_u8(0x5C, 0xA8, 0x3E),
+                Color::srgb_u8(0x9C, 0xC8, 0x3A),
+            ],
             grass_shadow: Color::srgb_u8(0x1F, 0x6C, 0x4A),
             grass_highlight: Color::srgb_u8(0xC2, 0xE2, 0x50),
-            dirt: [Color::srgb_u8(0xE2, 0xCC, 0x98), Color::srgb_u8(0xCF, 0xB4, 0x7E)],
+            dirt: [
+                Color::srgb_u8(0xE2, 0xCC, 0x98),
+                Color::srgb_u8(0xCF, 0xB4, 0x7E),
+            ],
             water: Color::srgb_u8(0x1E, 0x7F, 0xB8),
-            rock: [Color::srgb_u8(0xB6, 0xA4, 0x90), Color::srgb_u8(0xD0, 0xBE, 0xA4)],
+            rock: [
+                Color::srgb_u8(0xB6, 0xA4, 0x90),
+                Color::srgb_u8(0xD0, 0xBE, 0xA4),
+            ],
             haze: Color::srgb_u8(0xB2, 0xE0, 0xF0),
             haze_range: Vec2::new(150.0, 800.0),
+            sky: Color::srgb_u8(0x1F, 0x86, 0xD8),
+            clouds: 0.55,
+            horizon: Horizon::Islands,
             ..Self::meadow()
         }
     }
@@ -189,14 +252,23 @@ impl AnimeTerrainStyle {
     /// Low sun on the snow.
     pub fn winter() -> Self {
         Self {
-            grass: [Color::srgb_u8(0x8E, 0x97, 0x74), Color::srgb_u8(0xB2, 0xB0, 0x88)],
+            grass: [
+                Color::srgb_u8(0x8E, 0x97, 0x74),
+                Color::srgb_u8(0xB2, 0xB0, 0x88),
+            ],
             grass_shadow: Color::srgb_u8(0x5C, 0x6C, 0x74),
             grass_highlight: Color::srgb_u8(0xD2, 0xCE, 0xA8),
-            dirt: [Color::srgb_u8(0xA8, 0x9C, 0x8E), Color::srgb_u8(0x94, 0x88, 0x7E)],
+            dirt: [
+                Color::srgb_u8(0xA8, 0x9C, 0x8E),
+                Color::srgb_u8(0x94, 0x88, 0x7E),
+            ],
             dirt_shadow: Color::srgb_u8(0x6A, 0x68, 0x78),
             water: Color::srgb_u8(0x6E, 0x9C, 0xBC),
             haze: Color::srgb_u8(0xDC, 0xE6, 0xF0),
             haze_range: Vec2::new(90.0, 420.0),
+            sky: Color::srgb_u8(0x7F, 0xA6, 0xCE),
+            clouds: 0.35,
+            horizon: Horizon::SnowyMountains,
             ..Self::meadow()
         }
     }
@@ -204,12 +276,21 @@ impl AnimeTerrainStyle {
     /// Orange and russet grass.
     pub fn autumn() -> Self {
         Self {
-            grass: [Color::srgb_u8(0xC0, 0x74, 0x2C), Color::srgb_u8(0xDD, 0xA2, 0x3A)],
+            grass: [
+                Color::srgb_u8(0xC0, 0x74, 0x2C),
+                Color::srgb_u8(0xDD, 0xA2, 0x3A),
+            ],
             grass_shadow: Color::srgb_u8(0x7A, 0x3F, 0x3A),
             grass_highlight: Color::srgb_u8(0xF2, 0xC9, 0x5C),
-            dirt: [Color::srgb_u8(0xB8, 0x9C, 0x7E), Color::srgb_u8(0xA2, 0x84, 0x68)],
+            dirt: [
+                Color::srgb_u8(0xB8, 0x9C, 0x7E),
+                Color::srgb_u8(0xA2, 0x84, 0x68),
+            ],
             dirt_shadow: Color::srgb_u8(0x6E, 0x58, 0x50),
             haze: Color::srgb_u8(0xF0, 0xD9, 0xC0),
+            sky: Color::srgb_u8(0x6E, 0xA2, 0xCC),
+            clouds: 0.5,
+            horizon: Horizon::Forest,
             ..Self::meadow()
         }
     }

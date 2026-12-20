@@ -1,6 +1,12 @@
 import bevy_pbr::render::forward_io::VertexOutput;
 import bevy_pbr::render::mesh_view_bindings::{globals, view};
-import package::shaders::common::{Light, Style, apply_haze, cel, decode_normal, dirt_color, grass_color, sun, value_noise, wind_wave};
+import package::shaders::common::{Light, Style, apply_haze, cel, cloud_shadow, decode_normal, dirt_color, grass_color, sun, value_noise, wind_wave};
+import package::shaders::inspect::{GROUND, inspected};
+@if(TRIANGLES)
+import package::shaders::inspect::{edge_at, with_triangles};
+
+@if(TRIANGLES)
+enable primitive_index;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> style: Style;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var map_texture: texture_2d<f32>;
@@ -8,18 +14,122 @@ import package::shaders::common::{Light, Style, apply_haze, cel, decode_normal, 
 // r = rock, g = snow, b = sand, a = depth of the water
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var surface_texture: texture_2d<f32>;
 
+// See art.rs.
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var paint: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var paint_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(6) var rock: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var rock_sampler: sampler;
+
 // Same as `DEEPEST` in data.rs.
 const DEEPEST: f32 = 12.0;
 
-// Cliffs: wide cracks running down, and thin beds of stone.
-fn rock_color(light: Light, position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
-    let around = position.x * 0.8 + position.z * 0.6 + position.y * 0.13;
-    let across = position.x * 0.6 - position.z * 0.8;
-    let cracks = value_noise(vec2<f32>(around * 0.55, position.y * 0.16)) * 0.6
-        + value_noise(vec2<f32>(across * 0.9 + 40.0, position.y * 0.3)) * 0.4;
-    let beds = value_noise(vec2<f32>(position.y * 0.9 + cracks * 1.5, around * 0.05));
-    let base = mix(style.rock_a.rgb, style.rock_b.rgb, smoothstep(0.42, 0.58, beds));
-    return cel(style, light, (cracks - 0.5) * 3.4, base, style.rock_shadow.rgb, style.rock_b.rgb * 1.1);
+// A texture must have the size of brush strokes from anywhere: `size` metres around a
+// camera `near` metres away, twice as large each time it is twice as far.
+struct Scale {
+    size: f32,
+    // How much of the next size.
+    next: f32,
+}
+
+fn scale_at(position: vec3<f32>, size: f32, near: f32) -> Scale {
+    let level = log2(max(distance(position, view.world_position) / near, 1.0));
+    return Scale(size * exp2(floor(level)), smoothstep(0.6, 1.0, fract(level)));
+}
+
+// See art.rs. Strokes lie on the ground, seen from above.
+fn painted(position: vec3<f32>, x: vec3<f32>, y: vec3<f32>) -> vec4<f32> {
+    let scale = scale_at(position, 13.0, 38.0);
+    let k = 1.0 / scale.size;
+    let close = textureSampleGrad(paint, paint_sampler, position.xz * k, x.xz * k, y.xz * k);
+    if (scale.next <= 0.0) {
+        return close;
+    }
+    let far = textureSampleGrad(paint, paint_sampler, position.xz * k * 0.5, x.xz * k * 0.5, y.xz * k * 0.5);
+    return mix(close, far, scale.next);
+}
+
+struct Rock {
+    // Which way the blocks lean, all sizes together.
+    tilt: vec3<f32>,
+    // Random, the same for a whole block.
+    tone: f32,
+    // 1 in the cracks.
+    crack: f32,
+}
+
+// The painting of the rock, projected from the sides and from above.
+fn rock_side(position: vec3<f32>, x: vec3<f32>, y: vec3<f32>, weights: vec3<f32>, size: f32) -> Rock {
+    let k = 1.0 / size;
+    var all = Rock(vec3<f32>(0.0), 0.0, 0.0);
+    if (weights.x > 0.01) {
+        let s = textureSampleGrad(rock, rock_sampler, position.zy * k, x.zy * k, y.zy * k);
+        let t = (s.rg - 0.5) / 0.7;
+        all.tilt += vec3<f32>(0.0, t.y, t.x) * weights.x;
+        all.tone += s.b * weights.x;
+        all.crack += s.a * weights.x;
+    }
+    if (weights.z > 0.01) {
+        let s = textureSampleGrad(rock, rock_sampler, position.xy * k + 0.37, x.xy * k, y.xy * k);
+        let t = (s.rg - 0.5) / 0.7;
+        all.tilt += vec3<f32>(t.x, t.y, 0.0) * weights.z;
+        all.tone += s.b * weights.z;
+        all.crack += s.a * weights.z;
+    }
+    if (weights.y > 0.01) {
+        let s = textureSampleGrad(rock, rock_sampler, position.xz * k + 0.71, x.xz * k, y.xz * k);
+        let t = (s.rg - 0.5) / 0.7;
+        all.tilt += vec3<f32>(t.x, 0.0, t.y) * weights.y;
+        all.tone += s.b * weights.y;
+        all.crack += s.a * weights.y * 0.5;
+    }
+    return all;
+}
+
+fn rock_at(position: vec3<f32>, x: vec3<f32>, y: vec3<f32>, normal: vec3<f32>) -> Rock {
+    let steep = abs(normal) * vec3<f32>(1.0, 0.8, 1.0);
+    var weights = steep * steep * steep * steep;
+    weights *= weights;
+    weights /= weights.x + weights.y + weights.z;
+    // The small part of a side would only blur the others.
+    weights = max(weights - 0.06, vec3<f32>(0.0));
+    weights /= weights.x + weights.y + weights.z;
+    // Beds rise and fall over a cliff.
+    let p = position + vec3<f32>(0.0, value_noise(position.xz * 0.03 + 19.0) * 9.0, 0.0);
+    let scale = scale_at(position, 17.0, 50.0);
+    var found = rock_side(p, x, y, weights, scale.size);
+    if (scale.next > 0.0) {
+        let far = rock_side(p, x, y, weights, scale.size * 2.0);
+        found.tilt = mix(found.tilt, far.tilt, scale.next);
+        found.tone = mix(found.tone, far.tone, scale.next);
+        found.crack = mix(found.crack, far.crack, scale.next);
+    }
+    found.tone = (found.tone - 0.5) / 0.7;
+    return found;
+}
+
+fn rock_color(light: Light, position: vec3<f32>, normal: vec3<f32>, rock: Rock) -> vec3<f32> {
+    let facet = normalize(normal + rock.tilt);
+    // Layers of another stone, a little tilted.
+    let height = position.y + position.x * 0.2 - position.z * 0.12 + rock.tone * 2.0;
+    let layers = value_noise(vec2<f32>(height * 0.16, (position.x + position.z) * 0.004));
+    var base = mix(style.rock_a.rgb, style.rock_b.rgb, smoothstep(0.4, 0.6, layers));
+    base *= 1.0 + rock.tone * 0.14;
+    // Between the sun and the shade, faces that only catch some of it.
+    let sun_value = dot(facet, light.direction) - light.direction.y + 0.56;
+    let edge = style.cel.x;
+    let shadow = smoothstep(0.25, 0.75, light.shadow);
+    let grazed = smoothstep(edge - 0.3, edge - 0.25, sun_value);
+    let lit = smoothstep(edge - 0.07, edge - 0.02, sun_value);
+    let bright = smoothstep(style.cel.y, style.cel.y + 0.05, sun_value);
+    // In the shade too, some faces see more of the sky than others.
+    let toward = normalize(light.direction.xz + vec2<f32>(1e-4, 0.0));
+    let open = facet.y * 0.75 + dot(facet.xz, toward) * 0.35 + rock.tone * 0.1;
+    let shade = mix(0.84, 1.0, smoothstep(0.25, 0.32, open)) * mix(1.0, 1.2, smoothstep(0.58, 0.65, open));
+    let dark = style.rock_shadow.rgb * shade;
+    let dim = mix(dark, base * vec3<f32>(0.72, 0.72, 0.8), 0.62);
+    let sunny = mix(mix(dark, dim, grazed), mix(base, style.rock_b.rgb * 1.12, bright), lit);
+    let color = mix(dark, sunny, shadow) * light.tint;
+    return color * (1.0 - rock.crack * 0.4);
 }
 
 // The open sea: turquoise over the shallows, with crests rolling to the shore.
@@ -48,16 +158,27 @@ fn sea_color(position: vec3<f32>, depth: f32, grazing: f32) -> vec3<f32> {
 }
 
 @fragment
-fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fragment(
+    in: VertexOutput,
+    @if(TRIANGLES) @builtin(barycentric) inside: vec3<f32>,
+    @if(TRIANGLES) @builtin(primitive_index) rank: u32,
+) -> @location(0) vec4<f32> {
     let map = textureSample(map_texture, map_sampler, in.uv);
     let position = in.world_position.xyz;
     let normal = decode_normal(map);
-    let light = sun(normal, position, in.position.xy);
+    var light = sun(normal, position, in.position.xy, 0.0);
+    light.shadow *= cloud_shadow(style, position.xz, globals.time);
     let to_view = normalize(view.world_position - position);
+    // Derivatives must be taken outside of any branch.
+    let x = dpdx(position);
+    let y = dpdy(position);
+    let strokes = painted(position, x, y);
+    let dabs = strokes.g - 0.5;
 
     let wave = wind_wave(style, position.xz, globals.time);
     // Seen between the tufts, hence as dark as their roots.
-    var grass = grass_color(style, light, 0.0, map.g)
+    var grass = grass_color(style, light, (strokes.a - 0.5) * 1.2 + (strokes.r - 0.5) * 0.5,
+        clamp(map.g + (strokes.r - 0.5) * 0.3, 0.0, 1.0))
         * (1.0 - style.wind_detail.w) * (1.0 - wave * style.wind_detail.z);
     // Further than the flowers are drawn, the ground takes their colour.
     let soft = max(style.cel.z, 0.001);
@@ -66,32 +187,30 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let flowers = style.far_tint.rgb * light.tint * mix(vec3<f32>(0.55, 0.6, 0.75), vec3<f32>(0.95), sunny);
     let reach = distance(position, view.world_position) / style.wet.z;
     grass = mix(grass, flowers, style.far_tint.a * smoothstep(0.65, 0.95, reach));
-    // Broad strokes on the bare ground.
-    let strokes = smoothstep(0.4, 0.6, value_noise(position.xz * vec2<f32>(0.9, 2.3)));
-    // Ragged shadow edges, as the tufts give to the grass.
-    let dabs = value_noise(position.xz * vec2<f32>(3.1, 6.3)) - 0.5;
-    var dirt = dirt_color(style, light, dabs, strokes);
+    var dirt = dirt_color(style, light, dabs, strokes.r);
     // Wet mud: short streaks of sky, on the sides facing the sun.
     let gloss = dot(normal, normalize(light.direction + to_view));
     let streak = smoothstep(0.74, 0.8, value_noise(position.xz * vec2<f32>(6.0, 19.0) + 31.0));
     dirt = mix(dirt, style.haze.rgb, smoothstep(0.78, 0.95, gloss) * streak * light.shadow * style.wet.x * 0.4);
 
     // A ragged border reads as paint rather than as a blur.
-    let border = map.r + (value_noise(position.xz * 5.0) - 0.5) * 0.35;
+    let border = map.r + dabs * 0.35;
     var color = mix(dirt, grass, smoothstep(0.35, 0.55, border));
 
     let cover = textureSample(surface_texture, map_sampler, in.uv);
-    let edge = (value_noise(position.xz * 1.7 + 3.0) - 0.5) * 0.45 + dabs * 0.2;
+    let edge = (strokes.b - 0.5) * 0.4 + (strokes.r - 0.5) * 0.3 + dabs * 0.15;
     let sandy = smoothstep(0.4, 0.5, cover.b + edge * 0.5);
-    let sand = cel(style, light, dabs * 0.6, style.sand.rgb * mix(0.96, 1.03, strokes),
+    let sand = cel(style, light, dabs * 0.6, style.sand.rgb * mix(0.94, 1.04, strokes.r),
         style.sand_shadow.rgb, style.sand.rgb);
     color = mix(color, sand, sandy);
-    let rocky = smoothstep(0.42, 0.52, cover.r + edge * 0.7);
-    if (rocky > 0.0) {
-        color = mix(color, rock_color(light, position, normal), rocky);
+    if (cover.r > 0.08) {
+        let stone = rock_at(position, x, y, normal);
+        // Whole blocks come out of the ground.
+        let rocky = smoothstep(0.43, 0.49, cover.r + edge * 0.35 + stone.tone * 0.28);
+        color = mix(color, rock_color(light, position, normal, stone), rocky);
     }
     let snowy = smoothstep(0.42, 0.5, cover.g + edge * 0.8);
-    let snow = cel(style, light, dabs * 0.7, style.snow.rgb * mix(0.965, 1.0, strokes),
+    let snow = cel(style, light, dabs * 0.7, style.snow.rgb * mix(0.955, 1.0, strokes.r),
         style.snow_shadow.rgb, vec3<f32>(1.0));
     color = mix(color, snow, snowy);
 
@@ -111,5 +230,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Soaked earth all around.
     color *= mix(0.6, 1.0, smoothstep(0.06, 0.3, depth));
     color = mix(color, water * mix(0.65, 1.0, light.shadow), shore);
-    return vec4<f32>(apply_haze(style, color, position), 1.0);
+    var shown = inspected(style.horizon.w, apply_haze(style, color, position), normal, light, in.uv_b.y, GROUND);
+    @if(TRIANGLES) {
+        shown = with_triangles(style.horizon.w, shown, edge_at(inside), rank, 0.0);
+    }
+    return vec4<f32>(shown, 1.0);
 }

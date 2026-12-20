@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::roads::{
-    bezier, circle_reach, entry_radius, Joint, Node, NodeKind, RoadNetwork, RoadProfile, Route,
+    Joint, Node, NodeKind, RoadNetwork, RoadProfile, Route, bezier, circle_reach, entry_radius,
 };
 
 /// What happens at a point where roads start, end or meet.
@@ -35,8 +35,74 @@ pub struct PlanRoad {
     /// Points the road passes through, smoothly.
     #[serde(default)]
     pub via: Vec<Vec2>,
+    /// Arrows of the spline, as in a CAD software, for each point from `from` to `to`: the
+    /// direction of travel there, and how far it is held, in metres. `None`, or a missing
+    /// one, is smooth by itself. See [`RoadPlan::set_tangent`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tangents: Vec<Option<Vec2>>,
     #[serde(default)]
     pub profile: RoadProfile,
+}
+
+impl PlanRoad {
+    /// Number of points, ends included.
+    pub fn points(&self) -> usize {
+        self.via.len() + 2
+    }
+
+    /// The arrow set at a point, if any.
+    pub fn tangent(&self, point: usize) -> Option<Vec2> {
+        self.tangents.get(point).copied().flatten()
+    }
+
+    fn put_tangent(&mut self, point: usize, tangent: Option<Vec2>) {
+        self.tangents.resize(self.points(), None);
+        self.tangents[point] = tangent.filter(|t| t.length() > 0.01);
+        if self.tangents.iter().all(Option::is_none) {
+            self.tangents.clear();
+        }
+    }
+
+    /// Adds a point to pass through, after `segment` others.
+    pub fn insert_via(&mut self, segment: usize, position: Vec2) {
+        if !self.tangents.is_empty() {
+            self.tangents.resize(self.points(), None);
+            self.tangents.insert(segment + 1, None);
+        }
+        self.via.insert(segment, position);
+    }
+
+    pub fn remove_via(&mut self, via: usize) {
+        self.via.remove(via);
+        if via + 1 < self.tangents.len() {
+            self.tangents.remove(via + 1);
+        }
+    }
+
+    fn retain_via(&mut self, keep: impl Fn(Vec2) -> bool) {
+        for via in (0..self.via.len()).rev() {
+            if !keep(self.via[via]) {
+                self.remove_via(via);
+            }
+        }
+    }
+
+    /// The same road, the other way.
+    fn flip(mut self) -> Self {
+        self.tangents.resize(
+            if self.tangents.is_empty() {
+                0
+            } else {
+                self.points()
+            },
+            None,
+        );
+        (self.from, self.to) = (self.to, self.from);
+        self.via.reverse();
+        self.tangents.reverse();
+        self.tangents.iter_mut().flatten().for_each(|t| *t = -*t);
+        self
+    }
 }
 
 /// Roads to edit, rather than to write in code: see [`RoadNetwork`] for that.
@@ -61,25 +127,49 @@ pub struct PlanHit {
 /// Points closer than this are the same one.
 const SAME: f32 = 0.5;
 
+/// Length of the arrows that are not set, compared to the distance to the next point.
+const USUAL_REACH: f32 = 0.36;
+/// Longest one that is followed. Beyond, the road would make loops.
+const MOST_REACH: f32 = 1.5;
+
 impl RoadPlan {
     pub fn is_empty(&self) -> bool {
         self.roads.is_empty() && self.nodes.is_empty()
     }
 
     pub fn add_node(&mut self, position: Vec2) -> usize {
-        self.nodes.push(PlanNode { position, kind: PlanNodeKind::Auto });
+        self.nodes.push(PlanNode {
+            position,
+            kind: PlanNodeKind::Auto,
+        });
         self.nodes.len() - 1
     }
 
     /// Number of road ends at a node.
     pub fn degree(&self, node: usize) -> usize {
-        self.roads.iter().map(|r| usize::from(r.from == node) + usize::from(r.to == node)).sum()
+        self.roads
+            .iter()
+            .map(|r| usize::from(r.from == node) + usize::from(r.to == node))
+            .sum()
     }
 
     /// Draws a road through `points`. It starts and ends on the nodes and roads that are
     /// within `snap` metres, and makes a junction wherever it crosses another road.
     pub fn draw(&mut self, points: &[Vec2], profile: RoadProfile, snap: f32) {
-        let [first, middle @ .., last] = points else { return };
+        self.draw_spline(points, &[], profile, snap);
+    }
+
+    /// Same as [`draw`](Self::draw), with arrows at some points: see [`PlanRoad::tangents`].
+    pub fn draw_spline(
+        &mut self,
+        points: &[Vec2],
+        tangents: &[Option<Vec2>],
+        profile: RoadProfile,
+        snap: f32,
+    ) {
+        let [first, middle @ .., last] = points else {
+            return;
+        };
         if points.windows(2).all(|w| w[0].distance(w[1]) < SAME) {
             return;
         }
@@ -88,7 +178,19 @@ impl RoadPlan {
         if from == to && middle.len() < 2 {
             return;
         }
-        self.roads.push(PlanRoad { from, to, via: middle.to_vec(), profile });
+        self.roads.push(PlanRoad {
+            from,
+            to,
+            via: middle.to_vec(),
+            tangents: vec![],
+            profile,
+        });
+        let road = self.roads.len() - 1;
+        for (point, tangent) in tangents.iter().enumerate().take(points.len()) {
+            if tangent.is_some() {
+                self.set_tangent(road, point, *tangent);
+            }
+        }
         self.join_crossings();
     }
 
@@ -103,7 +205,11 @@ impl RoadPlan {
     }
 
     pub fn nearest_node(&self, p: Vec2) -> Option<(usize, f32)> {
-        let nodes = self.nodes.iter().enumerate().map(|(i, node)| (i, node.position.distance(p)));
+        let nodes = self
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, node)| (i, node.position.distance(p)));
         nodes.min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
@@ -116,7 +222,12 @@ impl RoadPlan {
                 let position = w[0].0 + axis * t;
                 let distance = position.distance(p);
                 if best.is_none_or(|best| distance < best.distance) {
-                    best = Some(PlanHit { road, position, distance, segment: w[1].1 });
+                    best = Some(PlanHit {
+                        road,
+                        position,
+                        distance,
+                        segment: w[1].1,
+                    });
                 }
             }
         }
@@ -125,17 +236,141 @@ impl RoadPlan {
 
     /// Cuts a road in two, and returns the new node.
     pub fn split(&mut self, hit: PlanHit) -> usize {
+        let old = self.roads[hit.road].clone();
+        let segment = hit.segment.min(old.via.len());
+        // Next to an arrow, the new node gets one too, for the road to keep its shape.
+        let shaped = old.tangent(segment).is_some() || old.tangent(segment + 1).is_some();
+        let heading = if shaped { self.direction_at(hit) } else { None };
         let node = self.add_node(hit.position);
-        let road = &mut self.roads[hit.road];
-        let rest = road.via.split_off(hit.segment.min(road.via.len()));
-        let second = PlanRoad { from: node, to: road.to, via: rest, profile: road.profile };
-        road.to = node;
+
+        let arrows = |points: std::ops::Range<usize>| points.map(|i| old.tangent(i));
+        let mut first = PlanRoad {
+            to: node,
+            via: old.via[..segment].to_vec(),
+            tangents: arrows(0..segment + 1).chain([None]).collect(),
+            ..old.clone()
+        };
+        let mut second = PlanRoad {
+            from: node,
+            via: old.via[segment..].to_vec(),
+            tangents: [None]
+                .into_iter()
+                .chain(arrows(segment + 1..old.points()))
+                .collect(),
+            ..old.clone()
+        };
+        let ends = [self.nodes[old.from].position, self.nodes[old.to].position];
+        let previous = first
+            .via
+            .last()
+            .copied()
+            .unwrap_or(ends[0])
+            .distance(hit.position);
+        let next = second
+            .via
+            .first()
+            .copied()
+            .unwrap_or(ends[1])
+            .distance(hit.position);
+        // The arrows around now reach for a closer point.
+        let shorter = |t: Vec2, gap: f32| t.clamp_length_max((gap * 0.5).max(0.1));
+        let (last, into) = (first.points() - 1, second.points() - 1);
+        first.put_tangent(last, heading.map(|d| d * previous * USUAL_REACH));
+        second.put_tangent(0, heading.map(|d| d * next * USUAL_REACH));
+        first.put_tangent(
+            segment,
+            first.tangent(segment).map(|t| shorter(t, previous)),
+        );
+        second.put_tangent(1.min(into), second.tangent(1).map(|t| shorter(t, next)));
         // Points too close to the new node would make a kink.
-        road.via.retain(|p| p.distance(hit.position) > 2.0);
+        first.retain_via(|p| p.distance(hit.position) > 2.0);
+        second.retain_via(|p| p.distance(hit.position) > 2.0);
+        self.roads[hit.road] = first;
         self.roads.push(second);
-        let last = self.roads.len() - 1;
-        self.roads[last].via.retain(|p| p.distance(hit.position) > 2.0);
         node
+    }
+
+    /// Direction of travel on a road, at the closest place to a hit.
+    fn direction_at(&self, hit: PlanHit) -> Option<Vec2> {
+        let curve = self.curve(hit.road);
+        let middle = |w: &[(Vec2, usize)]| w[0].0.midpoint(w[1].0).distance_squared(hit.position);
+        let piece = curve
+            .windows(2)
+            .min_by(|a, b| middle(a).total_cmp(&middle(b)))?;
+        (piece[1].0 - piece[0].0).try_normalize()
+    }
+
+    /// Position of a point of a road, ends included.
+    pub fn point(&self, road: usize, point: usize) -> Vec2 {
+        let road = &self.roads[road];
+        match point {
+            0 => self.nodes[road.from].position,
+            _ if point > road.via.len() => self.nodes[road.to].position,
+            _ => road.via[point - 1],
+        }
+    }
+
+    /// The other road end at a node where the road only carries on.
+    fn carries_on(&self, road: usize, start: bool) -> Option<(usize, bool)> {
+        let node = if start {
+            self.roads[road].from
+        } else {
+            self.roads[road].to
+        };
+        match self.ends_at(node)[..] {
+            [a, b] if self.nodes[node].kind == PlanNodeKind::Auto => {
+                Some(if a == (road, start) { b } else { a })
+            }
+            _ => None,
+        }
+    }
+
+    /// Sets the arrow of a point, in the direction of travel, or gives it back to the
+    /// automatic smoothing. A road that carries on from this one stays aligned with it.
+    pub fn set_tangent(&mut self, road: usize, point: usize, tangent: Option<Vec2>) {
+        let last = self.roads[road].points() - 1;
+        self.roads[road].put_tangent(point, tangent);
+        if point != 0 && point != last {
+            return;
+        }
+        let Some((other, start)) = self.carries_on(road, point == 0) else {
+            return;
+        };
+        let end = if start {
+            0
+        } else {
+            self.roads[other].points() - 1
+        };
+        let Some(old) = self.roads[other].tangent(end) else {
+            return;
+        };
+        // Both leave the node, or both arrive there: one of them runs backwards.
+        let sign = if start == (point == 0) { -1.0 } else { 1.0 };
+        let turned = tangent.map(|t| t.normalize_or_zero() * sign * old.length());
+        self.roads[other].put_tangent(end, turned);
+    }
+
+    /// The arrow of a point towards the next one, or the previous one: the one that is set,
+    /// else the one the smoothing gives. `None` where there is no such point.
+    pub fn arrow(&self, road: usize, point: usize, forward: bool) -> Option<Vec2> {
+        let last = self.roads[road].points() - 1;
+        let next = if forward {
+            (point < last).then(|| point + 1)
+        } else {
+            point.checked_sub(1)
+        }?;
+        let points: Vec<Vec2> = (0..=last).map(|i| self.point(road, i)).collect();
+        let (from, to) = (self.roads[road].from, self.roads[road].to);
+        let direction = match point {
+            0 => self.arm(from, road, true),
+            _ if point == last => -self.arm(to, road, false),
+            _ => direction(&points, point, self.roads[road].tangent(point)),
+        };
+        let reach = reach(
+            points[point].distance(points[next]),
+            self.roads[road].tangent(point),
+        );
+        Some(direction * if forward { reach } else { -reach })
     }
 
     /// Removes a road, and the nodes it leaves alone.
@@ -160,15 +395,27 @@ impl RoadPlan {
         if let [a, b] = touching[..]
             && self.degree(node) == 2
         {
-            let flip = |mut road: PlanRoad| {
-                (road.from, road.to) = (road.to, road.from);
-                road.via.reverse();
-                road
-            };
             let mut second = self.roads.remove(b);
             let mut first = self.roads.remove(a);
-            first = if first.to == node { first } else { flip(first) };
-            second = if second.from == node { second } else { flip(second) };
+            first = if first.to == node {
+                first
+            } else {
+                first.flip()
+            };
+            second = if second.from == node {
+                second
+            } else {
+                second.flip()
+            };
+            let met = first.tangent(first.points() - 1).or(second.tangent(0));
+            let mut tangents: Vec<_> = (0..first.points() - 1).map(|i| first.tangent(i)).collect();
+            tangents.push(met);
+            tangents.extend((1..second.points()).map(|i| second.tangent(i)));
+            first.tangents = if tangents.iter().any(Option::is_some) {
+                tangents
+            } else {
+                vec![]
+            };
             first.via.push(self.nodes[node].position);
             first.via.extend(second.via);
             first.to = second.to;
@@ -176,7 +423,8 @@ impl RoadPlan {
             self.drop_node(node);
             return;
         }
-        self.roads.retain(|road| road.from != node && road.to != node);
+        self.roads
+            .retain(|road| road.from != node && road.to != node);
         self.drop_node(node);
         for other in (0..self.nodes.len()).rev() {
             if self.degree(other) == 0 {
@@ -207,7 +455,8 @@ impl RoadPlan {
                 }
             }
         }
-        self.roads.retain(|road| road.from != road.to || road.via.len() > 1);
+        self.roads
+            .retain(|road| road.from != road.to || road.via.len() > 1);
         self.drop_node(node);
     }
 
@@ -215,7 +464,9 @@ impl RoadPlan {
     pub fn join_crossings(&mut self) {
         // Each turn adds a node: the limit only stops degenerate plans.
         for _ in 0..200 {
-            let Some((a, b)) = self.crossing() else { return };
+            let Some((a, b)) = self.crossing() else {
+                return;
+            };
             let first = self.split(a);
             let second = self.split(b);
             self.nodes[second].position = self.nodes[first].position;
@@ -234,17 +485,32 @@ impl RoadPlan {
             .collect();
         for i in 0..curves.len() {
             for j in i + 1..curves.len() {
-                if boxes[i].inflate(0.1).intersect(boxes[j].inflate(0.1)).is_empty() {
+                if boxes[i]
+                    .inflate(0.1)
+                    .intersect(boxes[j].inflate(0.1))
+                    .is_empty()
+                {
                     continue;
                 }
                 for a in curves[i].windows(2) {
                     for b in curves[j].windows(2) {
-                        let Some(p) = crossing_point(a[0].0, a[1].0, b[0].0, b[1].0) else { continue };
+                        let Some(p) = crossing_point(a[0].0, a[1].0, b[0].0, b[1].0) else {
+                            continue;
+                        };
                         // Where they meet already.
-                        if self.nodes.iter().any(|node| node.position.distance(p) < 3.0) {
+                        if self
+                            .nodes
+                            .iter()
+                            .any(|node| node.position.distance(p) < 3.0)
+                        {
                             continue;
                         }
-                        let hit = |road, segment| PlanHit { road, position: p, distance: 0.0, segment };
+                        let hit = |road, segment| PlanHit {
+                            road,
+                            position: p,
+                            distance: 0.0,
+                            segment,
+                        };
                         return Some((hit(i, a[1].1), hit(j, b[1].1)));
                     }
                 }
@@ -278,6 +544,17 @@ impl RoadPlan {
         ends
     }
 
+    /// Direction in which the arrow of a road end leaves the node, if it has one.
+    fn forced(&self, (road, start): (usize, bool)) -> Option<Vec2> {
+        let road = &self.roads[road];
+        let tangent = if start {
+            road.tangent(0)
+        } else {
+            road.tangent(road.points() - 1).map(|t| -t)
+        };
+        tangent.and_then(Vec2::try_normalize)
+    }
+
     /// Direction in which a road leaves a node. Where only two meet, one carries on from
     /// the other.
     fn arm(&self, node: usize, road: usize, start: bool) -> Vec2 {
@@ -286,22 +563,37 @@ impl RoadPlan {
         if let [a, b] = ends[..]
             && self.nodes[node].kind == PlanNodeKind::Auto
         {
+            let own = |end, direction: Vec2| {
+                if end == (road, start) {
+                    direction
+                } else {
+                    -direction
+                }
+            };
+            let forced = self.forced(a).map(|d| own(a, d));
+            if let Some(direction) = forced.or_else(|| self.forced(b).map(|d| own(b, d))) {
+                return direction;
+            }
             let other = if (road, start) == a { b } else { a };
             let through = heading - self.heading(other.0, other.1);
             return through.normalize_or(heading);
         }
-        heading
+        self.forced((road, start)).unwrap_or(heading)
     }
 
     /// The centre line from node to node, with the number of `via` points passed.
     pub fn curve(&self, road: usize) -> Vec<(Vec2, usize)> {
-        let PlanRoad { from, to, via, .. } = &self.roads[road];
-        let (a, b) = (self.nodes[*from].position, self.nodes[*to].position);
-        let points: Vec<Vec2> = [a].into_iter().chain(via.iter().copied()).chain([b]).collect();
+        let PlanRoad { from, to, .. } = &self.roads[road];
+        let count = self.roads[road].points();
+        let points: Vec<Vec2> = (0..count).map(|i| self.point(road, i)).collect();
+        let tangents: Vec<_> = (0..count).map(|i| self.roads[road].tangent(i)).collect();
         let start = self.arm(*from, road, true);
         let end = -self.arm(*to, road, false);
-        let mut line = vec![(a, 0)];
-        for (segment, piece) in through(&points, start, end, 2.0).into_iter().enumerate() {
+        let mut line = vec![(points[0], 0)];
+        for (segment, piece) in through(&points, &tangents, start, end, 2.0)
+            .into_iter()
+            .enumerate()
+        {
             line.extend(piece.into_iter().map(|(p, _)| (p, segment)));
         }
         line
@@ -326,7 +618,8 @@ impl RoadPlan {
                 .iter()
                 .map(|(road, start)| (self.arm(i, *road, *start), self.roads[*road].profile))
                 .collect();
-            let largest = |f: &dyn Fn(&RoadProfile) -> f32| arms.iter().map(|a| f(&a.1)).fold(0.0, f32::max);
+            let largest =
+                |f: &dyn Fn(&RoadProfile) -> f32| arms.iter().map(|a| f(&a.1)).fold(0.0, f32::max);
             let (kind, reach) = match (node.kind, arms.len()) {
                 (_, 0) | (PlanNodeKind::Auto, 1) => continue,
                 (PlanNodeKind::Auto | PlanNodeKind::DeadEnd { .. }, 2) => (NodeKind::Splice, 0.0),
@@ -342,14 +635,20 @@ impl RoadPlan {
                     let reach = arms.iter().map(|(_, profile)| {
                         circle_reach(radius, profile.half_width(), entry_radius(profile))
                     });
-                    (NodeKind::Roundabout { radius }, reach.fold(0.0, f32::max) + 0.2)
+                    (
+                        NodeKind::Roundabout { radius },
+                        reach.fold(0.0, f32::max) + 0.2,
+                    )
                 }
                 (PlanNodeKind::Auto | PlanNodeKind::DeadEnd { .. }, _) => {
                     (NodeKind::Junction, junction_reach(&arms))
                 }
             };
             for (arm, (road, start)) in ends.iter().enumerate() {
-                let joint = Joint { node: network.nodes.len(), arm };
+                let joint = Joint {
+                    node: network.nodes.len(),
+                    arm,
+                };
                 joints[*road][usize::from(!start)] = Some(joint);
             }
             network.nodes.push(Node {
@@ -365,7 +664,9 @@ impl RoadPlan {
             let sides = joints[i].map(|joint: Option<Joint>| joint.map(|joint| joint.node));
             let reach = |node: Option<usize>| node.map_or(0.0, |node| network.nodes[node].reach);
             let reaches = sides.map(reach);
-            let length = self.nodes[road.from].position.distance(self.nodes[road.to].position);
+            let length = self.nodes[road.from]
+                .position
+                .distance(self.nodes[road.to].position);
             let excess = reaches[0] + reaches[1] + 4.0 - length;
             if excess <= 0.0 {
                 continue;
@@ -390,21 +691,35 @@ impl RoadPlan {
             let end = |side: usize, node: usize| {
                 let center = self.nodes[node].position;
                 let direction = self.arm(node, i, side == 0);
-                let reach = joints[i][side].map_or(0.0, |joint: Joint| network.nodes[joint.node].reach);
+                let reach =
+                    joints[i][side].map_or(0.0, |joint: Joint| network.nodes[joint.node].reach);
                 (center, direction, reach)
             };
             let (a, leaving, reach_a) = end(0, road.from);
             let (b, arriving, reach_b) = end(1, road.to);
             let (start, stop) = (a + leaving * reach_a, b + arriving * reach_b);
-            let clear = |p: &&Vec2| p.distance(a) > reach_a + 4.0 && p.distance(b) > reach_b + 4.0;
-            let via: Vec<Vec2> = road.via.iter().filter(clear).copied().collect();
+            let clear = |p: Vec2| p.distance(a) > reach_a + 4.0 && p.distance(b) > reach_b + 4.0;
+            let via = road.via.iter().enumerate().filter(|(_, p)| clear(**p));
+            let (via, arrows): (Vec<Vec2>, Vec<_>) =
+                via.map(|(k, p)| (*p, road.tangent(k + 1))).unzip();
             if via.is_empty() && a.distance(b) < reach_a + reach_b + 1.5 {
                 too_short.push(i);
                 continue;
             }
             let points: Vec<Vec2> = [start].into_iter().chain(via).chain([stop]).collect();
             let mut line = vec![(start, leaving)];
-            line.extend(through(&points, leaving, -arriving, 1.0).into_iter().flatten());
+            // The junction already goes a part of the way.
+            let rest = |t: Option<Vec2>, reach: f32| {
+                t.map(|t| t.normalize_or_zero() * (t.length() - reach).max(t.length() * 0.4))
+            };
+            let first = rest(road.tangent(0), reach_a);
+            let last = rest(road.tangent(road.points() - 1), reach_b);
+            let arrows: Vec<_> = [first].into_iter().chain(arrows).chain([last]).collect();
+            line.extend(
+                through(&points, &arrows, leaving, -arriving, 1.0)
+                    .into_iter()
+                    .flatten(),
+            );
             network.routes.push(Route {
                 profile: road.profile,
                 points: line,
@@ -434,24 +749,44 @@ fn junction_reach(arms: &[(Vec2, RoadProfile)]) -> f32 {
     reach.min(60.0) + 0.2
 }
 
-/// A smooth curve through points, one piece for each segment.
-fn through(points: &[Vec2], start: Vec2, end: Vec2, step: f32) -> Vec<Vec<(Vec2, Vec2)>> {
+/// Direction of a curve at one of its middle points.
+fn direction(points: &[Vec2], i: usize, tangent: Option<Vec2>) -> Vec2 {
+    // Weighted, so that a short segment next to a long one does not overshoot.
+    let (before, after) = (points[i] - points[i - 1], points[i + 1] - points[i]);
+    let (b, a) = (before.length().max(1e-3), after.length().max(1e-3));
+    let smooth = (before / (b * b) + after / (a * a)).normalize_or(after.normalize_or(Vec2::X));
+    tangent.and_then(Vec2::try_normalize).unwrap_or(smooth)
+}
+
+/// How far a curve holds its direction, towards a point at some distance.
+fn reach(distance: f32, tangent: Option<Vec2>) -> f32 {
+    tangent.map_or(distance * USUAL_REACH, |t| {
+        t.length().min(distance * MOST_REACH)
+    })
+}
+
+/// A smooth curve through points, one piece for each segment. The directions of both ends
+/// are given, the ones in between follow the tangents that are set.
+fn through(
+    points: &[Vec2],
+    tangents: &[Option<Vec2>],
+    start: Vec2,
+    end: Vec2,
+    step: f32,
+) -> Vec<Vec<(Vec2, Vec2)>> {
     let last = points.len() - 1;
-    let tangent = |i: usize| match i {
+    let toward = |i: usize| match i {
         0 => start,
         _ if i == last => end,
-        _ => {
-            // Weighted, so that a short segment next to a long one does not overshoot.
-            let (before, after) = (points[i] - points[i - 1], points[i + 1] - points[i]);
-            let (b, a) = (before.length().max(1e-3), after.length().max(1e-3));
-            (before / (b * b) + after / (a * a)).normalize_or(start)
-        }
+        _ => direction(points, i, tangents[i]),
     };
     (0..last)
         .map(|i| {
             let (a, d) = (points[i], points[i + 1]);
-            let handle = a.distance(d) * 0.36;
-            bezier(a, a + tangent(i) * handle, d - tangent(i + 1) * handle, d, step)
+            let gap = a.distance(d);
+            let b = a + toward(i) * reach(gap, tangents[i]);
+            let c = d - toward(i + 1) * reach(gap, tangents[i + 1]);
+            bezier(a, b, c, d, step)
         })
         .collect()
 }
@@ -528,12 +863,103 @@ mod tests {
     #[test]
     fn curves_pass_through_their_points() {
         let mut plan = RoadPlan::default();
-        line(&mut plan, &[[-90.0, 0.0], [-30.0, 40.0], [30.0, -40.0], [90.0, 0.0]]);
+        line(
+            &mut plan,
+            &[[-90.0, 0.0], [-30.0, 40.0], [30.0, -40.0], [90.0, 0.0]],
+        );
         let hit = plan.nearest_road(Vec2::new(-30.0, 40.0)).unwrap();
         assert!(hit.distance < 0.01);
         let middle = plan.nearest_road(Vec2::ZERO).unwrap();
         assert_eq!(middle.segment, 1);
         plan.split(middle);
-        assert_eq!(plan.roads.iter().map(|r| r.via.len()).collect::<Vec<_>>(), [1, 1]);
+        assert_eq!(
+            plan.roads.iter().map(|r| r.via.len()).collect::<Vec<_>>(),
+            [1, 1]
+        );
+    }
+
+    /// Direction of the curve of a road, near one of its ends.
+    fn leaves(plan: &RoadPlan, road: usize) -> Vec2 {
+        let curve = plan.curve(road);
+        (curve[1].0 - curve[0].0).normalize()
+    }
+
+    #[test]
+    fn arrows_bend_the_road() {
+        let mut plan = RoadPlan::default();
+        line(&mut plan, &[[0.0, 0.0], [100.0, 0.0]]);
+        let straight = map(&plan);
+        assert!(straight.surface(Vec2::new(50.0, 0.0)).is_some());
+        plan.set_tangent(0, 0, Some(Vec2::Y * 60.0));
+        assert!(leaves(&plan, 0).dot(Vec2::Y) > 0.98);
+        // The asphalt follows, not only the outline.
+        let bent = map(&plan);
+        assert!(bent.surface(Vec2::new(1.0, 10.0)).is_some());
+        assert!(bent.surface(Vec2::new(30.0, 0.0)).is_none());
+        // A longer arrow holds its direction longer.
+        let top = |plan: &RoadPlan| plan.curve(0).iter().map(|p| p.0.y).fold(0.0, f32::max);
+        let before = top(&plan);
+        plan.set_tangent(0, 0, Some(Vec2::Y * 90.0));
+        assert!(top(&plan) > before + 5.0);
+        assert_eq!(plan.arrow(0, 0, true), Some(Vec2::Y * 90.0));
+        assert_eq!(
+            (plan.arrow(0, 0, false), plan.arrow(0, 1, true)),
+            (None, None)
+        );
+        plan.set_tangent(0, 0, None);
+        assert!(plan.roads[0].tangents.is_empty() && top(&plan) < 0.01);
+    }
+
+    #[test]
+    fn roads_that_carry_on_stay_aligned() {
+        for backwards in [false, true] {
+            let mut plan = RoadPlan::default();
+            line(&mut plan, &[[-80.0, 0.0], [0.0, 0.0]]);
+            let mut next = [[0.0, 0.0], [80.0, 0.0]];
+            if backwards {
+                next.reverse();
+            }
+            line(&mut plan, &next);
+            let end = usize::from(backwards);
+            plan.set_tangent(1, end, Some(Vec2::new(0.0, 20.0)));
+            plan.set_tangent(0, 1, Some(Vec2::new(30.0, 30.0)));
+            let hub = plan.roads[0].to;
+            let sum = plan.arm(hub, 0, false) + plan.arm(hub, 1, !backwards);
+            assert!(sum.length() < 1e-4, "{sum}");
+            assert!((plan.roads[1].tangent(end).unwrap().length() - 20.0).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn arrows_follow_their_points() {
+        let mut plan = RoadPlan::default();
+        line(&mut plan, &[[-90.0, 0.0], [0.0, 30.0], [90.0, 0.0]]);
+        let arrow = Some(Vec2::new(20.0, -10.0));
+        plan.set_tangent(0, 1, arrow);
+        plan.roads[0].insert_via(0, Vec2::new(-50.0, 20.0));
+        assert_eq!(
+            (plan.roads[0].tangent(1), plan.roads[0].tangent(2)),
+            (None, arrow)
+        );
+        let back = plan.roads[0].clone().flip();
+        assert_eq!(back.tangent(1), arrow.map(|t| -t));
+        assert_eq!(back.flip(), plan.roads[0]);
+        plan.roads[0].remove_via(0);
+        assert_eq!(plan.roads[0].tangent(1), arrow);
+        // Cutting a road, then joining it again, keeps its shape.
+        let curve = plan.curve(0);
+        plan.split(plan.nearest_road(Vec2::new(45.0, 12.0)).unwrap());
+        assert_eq!(plan.roads.len(), 2);
+        let far = |plan: &RoadPlan| {
+            curve
+                .iter()
+                .map(|p| plan.nearest_road(p.0).unwrap().distance)
+                .fold(0.0, f32::max)
+        };
+        assert!(far(&plan) < 2.0, "{}", far(&plan));
+        let middle = plan.roads[0].to;
+        plan.remove_node(middle);
+        assert_eq!((plan.roads.len(), plan.roads[0].via.len()), (1, 2));
+        assert!(far(&plan) < 4.0, "{}", far(&plan));
     }
 }

@@ -1,0 +1,50 @@
+//! The sky: a gradient, and painted clouds lit by the sun of the game.
+
+use bevy::{
+    asset::RenderAssetUsages, mesh::PrimitiveTopology, prelude::*,
+    render::render_resource::AsBindGroup, shader::ShaderRef,
+};
+
+use crate::material::StyleUniform;
+
+const SKY_SHADER: &str = "embedded://bevy_anime_terrain/shaders/sky.wesl";
+
+#[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
+pub(crate) struct SkyMaterial {
+    #[uniform(0)]
+    pub style: StyleUniform,
+    #[texture(1)]
+    #[sampler(2)]
+    pub clouds: Handle<Image>,
+    #[texture(3)]
+    #[sampler(4)]
+    pub paint: Handle<Image>,
+    #[texture(5)]
+    #[sampler(6)]
+    pub horizon: Handle<Image>,
+}
+
+impl Material for SkyMaterial {
+    fn vertex_shader() -> ShaderRef {
+        SKY_SHADER.into()
+    }
+
+    fn fragment_shader() -> ShaderRef {
+        SKY_SHADER.into()
+    }
+
+    // After the opaque meshes, as the ground: only where nothing hides it.
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Mask(0.5)
+    }
+}
+
+/// A triangle larger than the screen, already in clip space.
+pub(crate) fn mesh() -> Mesh {
+    let corners = vec![[-1.0, -1.0, 0.0], [3.0, -1.0, 0.0], [-1.0, 3.0, 0.0]];
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, corners)
+}

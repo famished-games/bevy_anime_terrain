@@ -2,107 +2,300 @@
 
 import bevy_pbr::render::mesh_view_bindings::{globals, view};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
-import package::shaders::common::{apply_haze, decode_normal, grass_color, sun};
-import package::shaders::plant_field::{Field, Plant};
+import package::shaders::common::{Light, apply_haze, cloud_shadow, decode_normal, grass_color, sun};
+import package::shaders::plant_field::{Field, Plant, CARD, MASKS, OWN, SMOOTH_LEAF, card_side, card_uv, placed, swayed};
+import package::shaders::inspect::{GRASS, LEAVES, PICTURES, SOLID, inspected};
+@if(TRIANGLES)
+import package::shaders::inspect::{edge_at, with_triangles};
+
+@if(TRIANGLES)
+enable primitive_index;
 
 @group(2) @binding(0) var<uniform> field: Field;
 @group(2) @binding(1) var<storage, read> draws: array<u32>;
 @group(2) @binding(2) var<storage, read> survivors: array<Plant>;
+// See pictures.rs: views of the plant, each one above its normals.
+@group(2) @binding(3) var pictures: texture_2d<f32>;
+@group(2) @binding(4) var pictures_sampler: sampler;
+// See art.rs.
+@group(2) @binding(5) var leaves: texture_2d<f32>;
+@group(2) @binding(6) var leaves_sampler: sampler;
+
+// Same as in pictures.rs.
+const AROUND: f32 = 8.0;
+const RINGS: vec3<f32> = vec3<f32>(0.09, 0.7, 1.4);
+const MARGIN: f32 = 1.1;
+
+// Besides those of plant_field.wesl: the plant is a picture.
+const PICTURE: u32 = 1000u;
 
 struct Varyings {
     @builtin(position) clip: vec4<f32>,
     @location(0) world_position: vec3<f32>,
     // Everything flat is shared by a whole plant: one plant is one brush stroke.
-    @location(1) @interpolate(flat) root: vec3<f32>,
+    // The root, and how far from a point of the plant its own shadow ends.
+    @location(1) @interpolate(flat) root: vec4<f32>,
     @location(2) @interpolate(flat) normal: vec3<f32>,
-    // random, colour variation, wind wave
-    @location(3) @interpolate(flat) traits: vec3<f32>,
+    // random, colour variation, wind wave, light left by the clouds
+    @location(3) @interpolate(flat) traits: vec4<f32>,
     // height along the plant, petal mask
     @location(4) blade: vec2<f32>,
-    // colour of its own, if w is 1
-    @location(5) @interpolate(flat) own: vec4<f32>,
+    // colour of its own, or tone of the leaves
+    @location(5) @interpolate(flat) own: vec3<f32>,
+    // where to read the picture or the leaves
+    @location(6) picture: vec2<f32>,
+    // the picture looks that way, as angles around and above; or which mesh this is
+    @location(7) @interpolate(flat) facing: vec2<f32>,
+    @location(8) @interpolate(flat) kind: u32,
+    // that of the whole crown rather than of a leaf
+    @location(9) soft_normal: vec3<f32>,
+}
+
+// Right, top, and towards the eye. Same as in pictures.rs.
+fn picture_basis(facing: vec2<f32>) -> mat3x3<f32> {
+    let s = sin(facing.x);
+    let c = cos(facing.x);
+    let forward = vec3<f32>(s * cos(facing.y), sin(facing.y), c * cos(facing.y));
+    let right = vec3<f32>(c, 0.0, -s);
+    return mat3x3<f32>(right, cross(forward, right), forward);
+}
+
+fn towards_eye(position: vec3<f32>) -> vec3<f32> {
+    if (view.clip_from_view[3].w == 1.0) {
+        return normalize(view.world_from_view[2].xyz);
+    }
+    return normalize(view.world_position - position);
 }
 
 @vertex
 fn vertex(
-    // position, petal mask
-    @location(0) local: vec4<f32>,
-    // rank of the plant in its bunch, and which mesh this is
-    @location(1) info: vec2<u32>,
+    // position, then the rank of the plant in its bunch
+    @location(0) place: vec4<i32>,
+    // See `PlantVertex` in plants.rs.
+    @location(1) look_of: vec4<f32>,
+    // normal, then which mesh this is
+    @location(2) lean: vec4<i32>,
     @builtin(instance_index) bunch: u32,
 ) -> Varyings {
     var out: Varyings;
-    let rank = bunch * field.bunches[info.y] + info.x;
-    if (rank >= draws[15u + info.y]) {
+    let level = u32(lean.w);
+    let rank = bunch * field.bunches[level] + u32(place.w);
+    if (rank >= draws[15u + level]) {
         // The last bunch is seldom full. Behind the far plane: not drawn.
         out.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0);
         return out;
     }
-    let plant = survivors[field.starts[info.y] + rank];
+    let plant = survivors[field.starts[level] + rank];
+    let local = vec3<f32>(place.xyz) / 32767.0 * field.scales[level];
+    let code = u32(round(look_of.w * 255.0));
     let look = unpack4x8unorm(plant.look);
     let root = plant.position;
     let s = sin(plant.yaw);
     let c = cos(plant.yaw);
-    var offset = vec3<f32>(
-        (local.x * c - local.z * s) * plant.width,
-        local.y * plant.height,
-        (local.x * s + local.z * c) * plant.width,
-    );
 
     let wave = look.w;
-    let phase = plant.luck * 6.283 + root.x * 1.7;
-    let flutter = sin(globals.time * 6.0 + phase) * field.style.wind_detail.y;
-    // Trees are modelled at their real size, the others about one metre tall.
-    let tall = max(field.layer.habitat.w, 1.0);
-    let up = local.y / tall;
-    let bend = (wave * field.style.wind.z + flutter) * field.layer.misc.y * up * up;
-    offset.x += field.style.wind.x * bend * plant.height * tall;
-    offset.z += field.style.wind.y * bend * plant.height * tall;
-    offset.y *= 1.0 - 0.35 * bend * bend;
-
-    out.world_position = root + offset;
-    out.clip = position_world_to_clip(out.world_position);
-    out.root = root;
+    let tall = field.layer.habitat.w;
+    let reach = length(vec2<f32>(field.layer.habitat.z, tall * 0.5)) * MARGIN;
+    out.root = vec4<f32>(root, field.layer.surfaces.w * reach * 2.0 * max(plant.width, plant.height));
     out.normal = (field.world_from_local * vec4<f32>(decode_normal(vec4<f32>(0.0, look.xyz)), 0.0)).xyz;
-    out.traits = vec3<f32>(plant.luck, look.x, wave);
-    out.blade = vec2<f32>(local.y, local.w);
-    if (local.w < 0.0) {
-        // See `packed` in plants.rs.
-        let code = u32(-local.w) - 1u;
-        let srgb = vec3<f32>(vec3<u32>(code >> 16u, (code >> 8u) & 255u, code & 255u)) / 255.0;
-        out.own = vec4<f32>(pow(srgb, vec3<f32>(2.2)), 1.0);
-        out.blade.y = 1.0;
+    out.traits = vec4<f32>(plant.luck, look.x, wave, cloud_shadow(field.style, root.xz, globals.time));
+    out.kind = code;
+    if (level == 2u && field.bunches.w == 1u) {
+        // Turned towards the camera, at the angle of the nearest picture.
+        let center = root + vec3<f32>(0.0, tall * 0.5 * plant.height, 0.0);
+        let to_eye = towards_eye(center);
+        let above = asin(clamp(to_eye.y, -1.0, 1.0));
+        let ring = select(select(2u, 1u, above < 1.05), 0u, above < 0.395);
+        out.facing = vec2<f32>(atan2(to_eye.x, to_eye.z), RINGS[ring]);
+        let basis = picture_basis(out.facing);
+        let side = (basis[0] * local.x + basis[1] * local.y) * reach;
+        out.world_position = center + side * vec3<f32>(plant.width, plant.height, plant.width);
+        out.clip = position_world_to_clip(out.world_position);
+        // Around the plant itself, which has its own orientation.
+        let seen = atan2(to_eye.x * c + to_eye.z * s, to_eye.z * c - to_eye.x * s);
+        let column = fract(round(seen / 6.2831853 * AROUND) / AROUND + 1.0);
+        let inside = vec2<f32>(local.x, -local.y) * 0.5 + 0.5;
+        out.picture = vec2<f32>(column + inside.x / AROUND, (f32(ring) * 2.0 + inside.y) / 6.0);
+        out.kind = PICTURE;
+        out.blade = vec2<f32>(1.0);
+        return out;
     }
+
+    out.world_position = root + swayed(field, plant, placed(plant, local), local.y, wave, globals.time);
+    out.facing = vec2<f32>(f32(level), 0.0);
+    out.blade = vec2<f32>(local.y, min(look_of.w * 255.0 / MASKS, 1.0));
+    out.own = look_of.rgb;
+    let normal = vec3<f32>(lean.xyz) / 127.0;
+    out.soft_normal = vec3<f32>(normal.x * c - normal.z * s, normal.y, normal.x * s + normal.z * c);
+    if (code == CARD) {
+        // Turned towards the camera, whatever the tree does.
+        let to_eye = towards_eye(out.world_position);
+        let right = normalize(cross(vec3<f32>(0.0, 1.0, 0.0), to_eye) + vec3<f32>(1e-5, 0.0, 0.0));
+        let up = cross(to_eye, right);
+        let corner = u32(round(look_of.r * 255.0));
+        let size = look_of.b * 0.5 * field.scales[level];
+        let side = card_side(corner, globals.time * (1.0 + wave) + plant.luck * 6.3 + local.x * 3.0, wave);
+        out.world_position += (right * side.x * plant.width + up * side.y * plant.height + to_eye * 0.35 * plant.width) * size;
+        out.picture = card_uv(corner);
+        // Each bunch of leaves is a little round too.
+        out.soft_normal += (right * side.x + up * side.y) * 0.4;
+    }
+    out.clip = position_world_to_clip(out.world_position);
     return out;
 }
 
+fn tint_of(in: Varyings) -> vec3<f32> {
+    return field.layer.tints[min(u32(fract(in.traits.x * 7.31) * 3.0), 2u)].rgb;
+}
+
+fn petal_of(in: Varyings) -> vec3<f32> {
+    if (in.kind == OWN) {
+        return pow(in.own, vec3<f32>(2.2));
+    }
+    return select(field.layer.center.rgb, tint_of(in), in.blade.y > 0.75);
+}
+
 @fragment
-fn fragment(in: Varyings) -> @location(0) vec4<f32> {
+fn fragment(
+    in: Varyings,
+    @if(TRIANGLES) @builtin(barycentric) inside: vec3<f32>,
+    @if(TRIANGLES) @builtin(primitive_index) rank: u32,
+) -> @location(0) vec4<f32> {
+    // Derivatives must be taken outside of any branch.
+    let across = cross(dpdx(in.world_position), dpdy(in.world_position));
+    var shown = solid(in, across);
+    @if(TRIANGLES) {
+        shown = vec4<f32>(with_triangles(field.style.horizon.w, shown.rgb, edge_at(inside), rank, in.traits.x), shown.a);
+    }
+    return shown;
+}
+
+fn solid(in: Varyings, across: vec3<f32>) -> vec4<f32> {
+    if (in.kind == SMOOTH_LEAF) {
+        return foliage(in, tint_of(in), in.own.g, normalize(in.soft_normal), 1.0);
+    }
+    if (in.kind > SMOOTH_LEAF) {
+        return shade(in, field.layer.center.rgb, normalize(in.soft_normal));
+    }
+    return shade(in, petal_of(in), normal_of(in, across));
+}
+
+// For the layers with leaves, or whose far mesh is a card.
+@fragment
+fn fragment_cutout(
+    in: Varyings,
+    @if(TRIANGLES) @builtin(barycentric) inside: vec3<f32>,
+    @if(TRIANGLES) @builtin(primitive_index) rank: u32,
+) -> @location(0) vec4<f32> {
+    var shown = cutout(in);
+    @if(TRIANGLES) {
+        shown = vec4<f32>(with_triangles(field.style.horizon.w, shown.rgb, edge_at(inside), rank, in.traits.x), shown.a);
+    }
+    return shown;
+}
+
+fn cutout(in: Varyings) -> vec4<f32> {
+    let across = cross(dpdx(in.world_position), dpdy(in.world_position));
+    let x = dpdx(in.picture);
+    let y = dpdy(in.picture);
+    var cover = 1.0;
+    var seen = vec4<f32>(0.0);
+    var look = vec4<f32>(0.0);
+    if (in.kind == PICTURE) {
+        seen = textureSampleGrad(pictures, pictures_sampler, in.picture, x, y);
+        look = textureSampleGrad(pictures, pictures_sampler, in.picture + vec2<f32>(0.0, 1.0 / 6.0), x, y);
+        cover = seen.a;
+    } else if (in.kind == CARD) {
+        seen = textureSampleGrad(leaves, leaves_sampler, in.picture, x, y);
+        cover = seen.g;
+    }
+    // An edge one pixel wide, for the antialiasing.
+    let opacity = clamp((cover - 0.45) / max(fwidth(cover), 0.02) + 0.5, 0.0, 1.0);
+    if (opacity < 0.05) {
+        discard;
+    }
+    if (in.kind == PICTURE) {
+        let flat_normal = (look.xy - 0.5) * 2.0 / seen.a;
+        let depth = sqrt(max(1.0 - dot(flat_normal, flat_normal), 0.0));
+        let normal = normalize(picture_basis(in.facing) * vec3<f32>(flat_normal, depth));
+        let leafy = clamp(look.z / seen.a, 0.0, 1.0);
+        let petal = (seen.rgb + tint_of(in) * look.z + field.layer.center.rgb * look.w) / seen.a;
+        if (field.bunches2.x == 1u && leafy > 0.3) {
+            // The tone of the leaves is already in the picture.
+            return foliage(in, petal, 0.5 + (leafy - 0.86) * 1.5, normal, opacity);
+        }
+        return vec4<f32>(shade(in, petal, normal).rgb, opacity);
+    }
+    if (in.kind == CARD) {
+        let tone = clamp(seen.r + in.own.g - 0.5, 0.0, 1.0);
+        return foliage(in, tint_of(in) * (0.72 + 0.28 * tone), tone, normalize(in.soft_normal), opacity);
+    }
+    return vec4<f32>(solid(in, across).rgb, opacity);
+}
+
+// That of the face, turned towards the camera.
+fn normal_of(in: Varyings, across: vec3<f32>) -> vec3<f32> {
+    let facing = across * sign(dot(across, view.world_position - in.world_position));
+    return facing / max(length(facing), 1e-9);
+}
+
+// Painted leaves: the crown has a light and a dark side as a whole, and the tone of each
+// leaf moves the border between them. Same tones in pictures.rs.
+fn foliage(in: Varyings, petal: vec3<f32>, tone: f32, normal: vec3<f32>, opacity: f32) -> vec4<f32> {
+    // Out of its own shadow, but not of that of the others.
+    var light = sun(normal, in.world_position, in.clip.xy, in.root.w);
+    let lit = smoothstep(0.25, 0.75, light.shadow * in.traits.w);
+    let v = dot(normal, light.direction) * 0.5 + 0.5 + (tone - 0.5) * 0.42 + (in.traits.x - 0.5) * 0.05;
+    let sky = mix(0.82, 1.12, smoothstep(-0.5, 0.7, normal.y));
+    let dark = petal * vec3<f32>(0.36, 0.52, 0.6) * sky * mix(0.8, 1.1, tone);
+    let middle = petal * mix(vec3<f32>(0.66, 0.78, 0.76), vec3<f32>(0.96, 0.98, 0.9), smoothstep(0.52, 0.58, v));
+    let bright = petal * vec3<f32>(1.16, 1.12, 0.96) + vec3<f32>(0.035, 0.035, 0.0);
+    var color = mix(dark, middle, smoothstep(0.36, 0.42, v) * lit);
+    color = mix(color, bright, smoothstep(0.78, 0.84, v) * lit);
+    color *= light.tint * (1.0 - in.traits.z * field.style.wind_detail.z * 0.3);
+    return vec4<f32>(seen_as(in, apply_haze(field.style, color, in.world_position), normal, light), opacity);
+}
+
+// See inspect.wesl.
+fn seen_as(in: Varyings, shown: vec3<f32>, normal: vec3<f32>, light: Light) -> vec3<f32> {
+    var part = GRASS;
+    if (in.kind == PICTURE) {
+        part = PICTURES;
+    } else if (in.kind == CARD || in.kind == SMOOTH_LEAF) {
+        part = LEAVES;
+    } else if (in.kind > SMOOTH_LEAF || field.layer.misc.w > 0.5) {
+        part = SOLID;
+    }
+    return inspected(field.style.horizon.w, shown, normal, light, select(in.facing.x, 2.0, in.kind == PICTURE), part);
+}
+
+fn shade(in: Varyings, own: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
     let style = field.style;
     let layer = field.layer;
-    // Lit at the root, so that cast shadows have grass-shaped borders too.
-    let light = sun(normalize(in.normal), in.root + vec3<f32>(0.0, 0.1, 0.0), in.clip.xy);
+    // Lit at the root, so that cast shadows have grass-shaped borders too. What has a
+    // shadow of its own is lit where it is: a trunk stands in the shade of its crown.
+    var at = in.root.xyz + vec3<f32>(0.0, 0.1, 0.0);
+    if (layer.surfaces.w > 0.5) {
+        at = in.world_position;
+    }
+    let itself = select(in.root.w, 0.35, in.kind > SMOOTH_LEAF && in.kind != PICTURE);
+    var light = sun(normalize(in.normal), at, in.clip.xy, select(0.0, itself, layer.surfaces.w > 0.5));
+    light.shadow *= in.traits.w;
     let random = in.traits.x;
 
     var color = grass_color(style, light, random - 0.5, in.traits.y);
     color *= mix(1.0 - style.wind_detail.w, 1.0, clamp(in.blade.x, 0.0, 1.0));
     color *= 1.0 - in.traits.z * style.wind_detail.z;
 
-    // Derivatives must be taken outside of any branch.
-    let across = cross(dpdx(in.world_position), dpdy(in.world_position));
-
     if (in.blade.y > 0.25) {
-        let tint = layer.tints[min(u32(fract(random * 7.31) * 3.0), 2u)].rgb;
-        var petal = select(layer.center.rgb, tint, in.blade.y > 0.75);
-        petal = mix(petal, in.own.rgb, in.own.a);
+        var petal = own;
         var lit = smoothstep(0.25, 0.75, light.shadow);
         // The same cel edge as the grass below, so a sea of flowers has waves too.
         let soft = max(style.cel.z, 0.001);
         let v = light.value + (random - 0.5) * style.cel.w;
         lit *= mix(1.0, smoothstep(style.cel.x - soft, style.cel.x + soft, v), layer.misc.z);
-        // Solid objects: one tone per face, turned towards the camera.
-        let facing = across * sign(dot(across, view.world_position - in.world_position));
-        let facet = dot(facing, light.direction) / max(length(facing), 1e-9);
+        // Solid objects: one tone per face.
+        let facet = dot(normal, light.direction);
         lit *= mix(1.0, smoothstep(0.05, 0.25, facet), layer.misc.w);
         // Petals catch the light one by one.
         let sheen = mix(0.74, 1.06, smoothstep(0.35, 0.6, facet));
@@ -111,5 +304,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         color = mix(shaded, petal, lit) * light.tint;
         color *= 1.0 - in.traits.z * style.wind_detail.z * layer.misc.z;
     }
-    return vec4<f32>(apply_haze(style, color, in.world_position), 1.0);
+    // Blades of grass are lit as the ground below.
+    let own_normal = select(normalize(in.normal), normal, in.blade.y > 0.25);
+    return vec4<f32>(seen_as(in, apply_haze(style, color, in.world_position), own_normal, light), 1.0);
 }

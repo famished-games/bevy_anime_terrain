@@ -3,7 +3,7 @@
 use std::{fmt, path::Path};
 
 use bevy::{
-    asset::{io::Reader, AssetLoader, LoadContext},
+    asset::{AssetLoader, LoadContext, io::Reader},
     prelude::*,
 };
 use serde::{Deserialize, Serialize};
@@ -39,7 +39,10 @@ impl fmt::Display for TerrainFileError {
             Self::Io(error) => write!(f, "{error}"),
             Self::Format(error) => write!(f, "{error}"),
             Self::Version(version) => {
-                write!(f, "version {version} of the format is newer than this one ({VERSION})")
+                write!(
+                    f,
+                    "version {version} of the format is newer than this one ({VERSION})"
+                )
             }
         }
     }
@@ -49,7 +52,11 @@ impl std::error::Error for TerrainFileError {}
 
 impl TerrainFile {
     pub fn new(terrain: AnimeTerrain, style: AnimeTerrainStyle) -> Self {
-        Self { version: VERSION, terrain, style }
+        Self {
+            version: VERSION,
+            terrain,
+            style,
+        }
     }
 
     pub fn to_text(&self) -> Result<String, TerrainFileError> {
@@ -106,8 +113,12 @@ impl AssetLoader for TerrainFileLoader {
         _: &mut LoadContext<'_>,
     ) -> Result<TerrainFile, TerrainFileError> {
         let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes).await.map_err(TerrainFileError::Io)?;
-        let text = str::from_utf8(&bytes).map_err(|error| TerrainFileError::Format(error.to_string()))?;
+        reader
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(TerrainFileError::Io)?;
+        let text =
+            str::from_utf8(&bytes).map_err(|error| TerrainFileError::Format(error.to_string()))?;
         TerrainFile::from_text(text)
     }
 
@@ -142,7 +153,9 @@ pub(crate) fn spawn_scenes(
         if (scene.is_changed() || updated.contains(&scene.0.id()))
             && let Some(file) = files.get(&scene.0)
         {
-            commands.entity(entity).insert((file.terrain.clone(), file.style.clone()));
+            commands
+                .entity(entity)
+                .insert((file.terrain.clone(), file.style.clone()));
         }
     }
 }
@@ -157,8 +170,15 @@ mod tests {
         let mut terrain = AnimeTerrain::mountains();
         terrain.sculpt.set(IVec2::new(-12, 40), 2.5);
         terrain.paint.set(IVec2::new(3, 3), [0, 9, 0, 200, 0]);
-        terrain.landforms.push(Landform::new(LandformKind::Plateau, Vec2::new(4.0, 5.0)));
-        terrain.road_plan.draw(&[Vec2::ZERO, Vec2::X * 60.0], RoadProfile::avenue(), 2.0);
+        terrain
+            .landforms
+            .push(Landform::new(LandformKind::Plateau, Vec2::new(4.0, 5.0)));
+        terrain
+            .road_plan
+            .draw(&[Vec2::ZERO, Vec2::X * 60.0], RoadProfile::avenue(), 2.0);
+        terrain
+            .road_plan
+            .set_tangent(0, 1, Some(Vec2::new(12.0, 8.0)));
         let file = TerrainFile::new(terrain, AnimeTerrainStyle::alpine());
         let text = file.to_text().unwrap();
         let back = TerrainFile::from_text(&text).unwrap();
@@ -169,7 +189,13 @@ mod tests {
     #[test]
     fn missing_fields_take_their_default_and_new_versions_are_refused() {
         let file = TerrainFile::from_text("(version: 1, terrain: (seed: 9))").unwrap();
-        assert!(file.terrain == AnimeTerrain { seed: 9, ..default() });
+        assert!(
+            file.terrain
+                == AnimeTerrain {
+                    seed: 9,
+                    ..default()
+                }
+        );
         let newer = TerrainFile::from_text("(version: 99, terrain: (what: 1))");
         assert!(matches!(newer, Err(TerrainFileError::Version(99))));
     }
@@ -177,7 +203,10 @@ mod tests {
     #[test]
     fn functions_cannot_be_saved() {
         let height = HeightSource::Function(std::sync::Arc::new(|p: Vec2| p.x));
-        let terrain = AnimeTerrain { height, ..default() };
+        let terrain = AnimeTerrain {
+            height,
+            ..default()
+        };
         assert!(TerrainFile::new(terrain, default()).to_text().is_err());
     }
 }

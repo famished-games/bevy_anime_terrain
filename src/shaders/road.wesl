@@ -2,9 +2,15 @@
 
 import bevy_pbr::render::mesh_functions;
 import bevy_pbr::render::forward_io::{Vertex, VertexOutput, decompress_vertex};
-import bevy_pbr::render::mesh_view_bindings::view;
+import bevy_pbr::render::mesh_view_bindings::{globals, view};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
-import package::shaders::common::{Light, Style, apply_haze, cel, dirt_color, hash, sun, value_noise};
+import package::shaders::common::{Light, Style, apply_haze, cel, cloud_shadow, dirt_color, hash, sun, value_noise};
+import package::shaders::inspect::{ROAD, inspected};
+@if(TRIANGLES)
+import package::shaders::inspect::{edge_at, with_triangles};
+
+@if(TRIANGLES)
+enable primitive_index;
 
 // Mirrors `RoadUniform` in road_mesh.rs.
 struct Road {
@@ -122,7 +128,11 @@ fn asphalt(light: Light, position: vec3<f32>, tracks: f32, paint: f32) -> vec3<f
 }
 
 @fragment
-fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fragment(
+    in: VertexOutput,
+    @if(TRIANGLES) @builtin(barycentric) inside: vec3<f32>,
+    @if(TRIANGLES) @builtin(primitive_index) rank: u32,
+) -> @location(0) vec4<f32> {
     let position = in.world_position.xyz;
     let matter = in.color.a;
     var normal = normalize(in.world_normal);
@@ -130,7 +140,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         // Gentle slopes keep an even tone.
         normal = normalize(normal + vec3<f32>(0.0, 1.5, 0.0));
     }
-    let light = sun(normal, position, in.position.xy);
+    var light = sun(normal, position, in.position.xy, 0.0);
+    light.shadow *= cloud_shadow(style, position.xz, globals.time);
     let size = max(fwidth(in.uv), vec2<f32>(0.0001));
     let paint = road_lines(in.uv, in.uv_b.x, in.color.rg);
     let edge = in.color.r * cover(in.uv.x, 0.24, 0.4, size.x);
@@ -168,5 +179,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let base = in.color.rgb;
         color = cel(style, light, 0.0, base, base * vec3<f32>(0.5, 0.52, 0.66), base * 1.08);
     }
-    return vec4<f32>(apply_haze(style, color, position), 1.0);
+    var shown = inspected(style.horizon.w, apply_haze(style, color, position), normal, light, 0.0, ROAD);
+    @if(TRIANGLES) {
+        shown = with_triangles(style.horizon.w, shown, edge_at(inside), rank, 0.0);
+    }
+    return vec4<f32>(shown, 1.0);
 }

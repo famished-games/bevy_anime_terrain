@@ -17,6 +17,17 @@ pub enum CenterLine {
     Double,
 }
 
+/// Where a road has guard rails.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GuardRails {
+    None,
+    /// Only on the sides where the ground falls away.
+    #[default]
+    Drops,
+    /// All along, on both sides.
+    Both,
+}
+
 /// Cross-section and equipment of a road. All sizes are in metres.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -32,6 +43,8 @@ pub struct RoadProfile {
     pub crosswalks: bool,
     /// Distance between street lamps, which alternate from side to side. 0 for none.
     pub lamp_spacing: f32,
+    /// They stop at the junctions.
+    pub guard_rails: GuardRails,
     /// Radius of the corners where roads meet.
     pub corner_radius: f32,
     /// Bumps of the terrain shorter than this are cut and filled.
@@ -45,7 +58,7 @@ impl Default for RoadProfile {
 }
 
 impl RoadProfile {
-    /// Two lanes, painted edges and gravel shoulders.
+    /// Two lanes, painted edges, gravel shoulders, and guard rails above the drops.
     pub fn country() -> Self {
         Self {
             lanes: 2,
@@ -55,6 +68,7 @@ impl RoadProfile {
             edge_lines: true,
             crosswalks: false,
             lamp_spacing: 0.0,
+            guard_rails: GuardRails::Drops,
             corner_radius: 7.0,
             smoothing: 16.0,
         }
@@ -67,6 +81,7 @@ impl RoadProfile {
             edge_lines: false,
             crosswalks: true,
             lamp_spacing: 24.0,
+            guard_rails: GuardRails::None,
             corner_radius: 6.0,
             ..Self::country()
         }
@@ -74,7 +89,12 @@ impl RoadProfile {
 
     /// Four lanes with sidewalks.
     pub fn avenue() -> Self {
-        Self { lanes: 4, sidewalk: 2.6, center_line: CenterLine::Double, ..Self::street() }
+        Self {
+            lanes: 4,
+            sidewalk: 2.6,
+            center_line: CenterLine::Double,
+            ..Self::street()
+        }
     }
 
     /// A single narrow lane.
@@ -96,11 +116,24 @@ impl RoadProfile {
         self.lanes.max(1) as f32 * self.lane_width.max(1.0) * 0.5 + margin
     }
 
+    /// From the edge of the asphalt to the guard rails.
+    pub(crate) fn rail_gap(&self) -> f32 {
+        self.side().width - 0.25
+    }
+
     pub(crate) fn side(&self) -> Side {
         if self.sidewalk > 0.0 {
-            Side { width: self.sidewalk, height: CURB, paved: true }
+            Side {
+                width: self.sidewalk,
+                height: CURB,
+                paved: true,
+            }
         } else {
-            Side { width: 0.8, height: -0.04, paved: false }
+            Side {
+                width: 0.8,
+                height: -0.04,
+                paved: false,
+            }
         }
     }
 }
@@ -143,7 +176,12 @@ pub(crate) struct Joint {
 impl RoadEnd {
     /// `position` and `direction` are on the XZ plane, local to the terrain.
     pub fn new(position: Vec2, direction: Vec2, profile: RoadProfile) -> Self {
-        Self { position, direction: direction.normalize_or(Vec2::X), profile, joint: None }
+        Self {
+            position,
+            direction: direction.normalize_or(Vec2::X),
+            profile,
+            joint: None,
+        }
     }
 
     /// The same end, for a road of another kind.
@@ -166,9 +204,13 @@ pub(crate) enum NodeKind {
     /// Two roads end to end.
     Splice,
     Junction,
-    Roundabout { radius: f32 },
+    Roundabout {
+        radius: f32,
+    },
     /// The turning circle of a dead end.
-    Circle { radius: f32 },
+    Circle {
+        radius: f32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -235,13 +277,19 @@ impl RoadNetwork {
     /// Adds the roads of another network.
     pub(crate) fn append(&mut self, other: Self) {
         let first = self.nodes.len();
-        let shifted = |joint: Option<Joint>| joint.map(|j| Joint { node: j.node + first, ..j });
+        let shifted = |joint: Option<Joint>| {
+            joint.map(|j| Joint {
+                node: j.node + first,
+                ..j
+            })
+        };
         self.nodes.extend(other.nodes);
-        self.routes.extend(other.routes.into_iter().map(|route| Route {
-            start: shifted(route.start),
-            end: shifted(route.end),
-            ..route
-        }));
+        self.routes
+            .extend(other.routes.into_iter().map(|route| Route {
+                start: shifted(route.start),
+                end: shifted(route.end),
+                ..route
+            }));
     }
 
     /// Starts a road.
@@ -276,7 +324,9 @@ fn turned(d: Vec2, degrees: f32) -> Vec2 {
 /// A cubic curve, as points about `step` metres apart with their directions. The first
 /// point is left out.
 pub(crate) fn bezier(a: Vec2, b: Vec2, c: Vec2, d: Vec2, step: f32) -> Vec<(Vec2, Vec2)> {
-    let steps = ((a.distance(b) + b.distance(c) + c.distance(d)) / step).ceil().max(2.0) as u32;
+    let steps = ((a.distance(b) + b.distance(c) + c.distance(d)) / step)
+        .ceil()
+        .max(2.0) as u32;
     (1..=steps)
         .map(|i| {
             let t = i as f32 / steps as f32;
@@ -290,7 +340,9 @@ pub(crate) fn bezier(a: Vec2, b: Vec2, c: Vec2, d: Vec2, step: f32) -> Vec<(Vec2
 
 /// Distance from the centre at which the corners of a circle of `radius` meet a road.
 pub(crate) fn circle_reach(radius: f32, half: f32, corner: f32) -> f32 {
-    ((radius + corner).powi(2) - (half + corner).powi(2)).max(0.0).sqrt()
+    ((radius + corner).powi(2) - (half + corner).powi(2))
+        .max(0.0)
+        .sqrt()
 }
 
 /// Corner radius of the entries of a roundabout: wider than the ones of a crossroads.
@@ -300,7 +352,9 @@ pub(crate) fn entry_radius(profile: &RoadProfile) -> f32 {
 
 impl RoadPen<'_> {
     fn push(&mut self, position: Vec2, direction: Vec2) {
-        self.network.routes[self.route].points.push((position, direction));
+        self.network.routes[self.route]
+            .points
+            .push((position, direction));
         (self.position, self.direction) = (position, direction);
     }
 
@@ -308,7 +362,10 @@ impl RoadPen<'_> {
         let (from, direction) = (self.position, self.direction);
         let steps = length.max(0.0).ceil() as u32;
         for i in 1..=steps {
-            self.push(from + direction * length * i as f32 / steps as f32, direction);
+            self.push(
+                from + direction * length * i as f32 / steps as f32,
+                direction,
+            );
         }
         self
     }
@@ -342,7 +399,10 @@ impl RoadPen<'_> {
         let direction = direction.normalize_or(self.direction);
         let from = self.position;
         let handle = from.distance(position) * 0.4;
-        let (b, c) = (from + self.direction * handle, position - direction * handle);
+        let (b, c) = (
+            from + self.direction * handle,
+            position - direction * handle,
+        );
         for (p, d) in bezier(from, b, c, position, 1.0) {
             self.push(p, d);
         }
@@ -408,8 +468,10 @@ impl RoadPen<'_> {
             self = self.straight(6.0 - length);
         }
         let ahead = self.direction;
-        let arms: Vec<_> =
-            [-ahead].into_iter().chain(exits.map(|degrees| turned(ahead, degrees))).collect();
+        let arms: Vec<_> = [-ahead]
+            .into_iter()
+            .chain(exits.map(|degrees| turned(ahead, degrees)))
+            .collect();
         let half = self.profile.half_width();
         let reach = match kind {
             NodeKind::Splice => 0.0,
@@ -439,7 +501,12 @@ impl RoadPen<'_> {
             profile: self.profile,
             joint: Some(Joint { node, arm: i + 1 }),
         });
-        self.network.nodes.push(Node { kind, center, reach, arms });
+        self.network.nodes.push(Node {
+            kind,
+            center,
+            reach,
+            arms,
+        });
         ends
     }
 }
@@ -469,6 +536,9 @@ pub(crate) struct Track {
     pub profile: RoadProfile,
     pub knots: Vec<Knot>,
     pub marks: [Mark; 2],
+    /// Guard rails at each knot, left then right: distance to the closest end of the rail,
+    /// or nothing.
+    pub rails: Vec<[Option<f32>; 2]>,
 }
 
 /// Outer edge of the asphalt of a place.
@@ -548,19 +618,29 @@ impl RoadMap {
         ground: impl Fn(Vec2) -> f32,
     ) -> Option<Arc<Self>> {
         // Degenerate roads leave their junctions closed.
-        let routes: Vec<_> = network.routes.iter().filter(|r| r.points.len() > 1).collect();
+        let routes: Vec<_> = network
+            .routes
+            .iter()
+            .filter(|r| r.points.len() > 1)
+            .collect();
         if routes.is_empty() {
             return None;
         }
         let dry = |h: f32, above: f32| water.map_or(h, |level| h.max(level + above));
         let ground = |p: Vec2| dry(ground(p.clamp(-size * 0.5, size * 0.5)), 0.7);
 
-        let mut arms: Vec<Vec<Option<Arm>>> =
-            network.nodes.iter().map(|node| vec![None; node.arms.len()]).collect();
+        let mut arms: Vec<Vec<Option<Arm>>> = network
+            .nodes
+            .iter()
+            .map(|node| vec![None; node.arms.len()])
+            .collect();
         for route in &routes {
             for joint in [route.start, route.end].into_iter().flatten() {
                 let direction = network.nodes[joint.node].arms[joint.arm];
-                arms[joint.node][joint.arm] = Some(Arm { direction, profile: route.profile });
+                arms[joint.node][joint.arm] = Some(Arm {
+                    direction,
+                    profile: route.profile,
+                });
             }
         }
         let height_of = |node: &Node| {
@@ -575,8 +655,11 @@ impl RoadMap {
 
         let track = |route: &&Route| {
             let ends = [route.start, route.end];
-            let mut knots =
-                fitted_knots(route, ends.map(|end| end.map(|joint| heights[joint.node])), &ground);
+            let mut knots = fitted_knots(
+                route,
+                ends.map(|end| end.map(|joint| heights[joint.node])),
+                &ground,
+            );
             for knot in &mut knots {
                 knot.height = dry(knot.height, 0.3);
             }
@@ -585,12 +668,23 @@ impl RoadMap {
                     mark(network.nodes[joint.node].kind, &arms[joint.node], joint.arm)
                 })
             });
-            Track { profile: route.profile, knots, marks }
+            Track {
+                profile: route.profile,
+                knots,
+                marks,
+                rails: Vec::new(),
+            }
         };
         let tracks = routes.iter().map(track).collect();
-        let places = network.nodes.iter().zip(&arms).zip(&heights).filter_map(
-            |((node, arms), height)| Place::new(node, arms.iter().flatten().copied().collect(), *height),
-        );
+        let places =
+            network
+                .nodes
+                .iter()
+                .zip(&arms)
+                .zip(&heights)
+                .filter_map(|((node, arms), height)| {
+                    Place::new(node, arms.iter().flatten().copied().collect(), *height)
+                });
 
         let mut map = Self {
             tracks,
@@ -601,6 +695,14 @@ impl RoadMap {
             ..default()
         };
         map.index();
+        let rails: Vec<_> = map
+            .tracks
+            .iter()
+            .map(|track| map.rails(track, &ground))
+            .collect();
+        for (track, rails) in map.tracks.iter_mut().zip(rails) {
+            track.rails = rails;
+        }
         for p in map.crossings() {
             warn!("two roads cross at {p} without a junction");
         }
@@ -608,11 +710,21 @@ impl RoadMap {
     }
 
     fn index(&mut self) {
-        let (grid, half) = ((self.size / BUCKET).ceil().as_uvec2().max(UVec2::ONE), self.size * 0.5);
+        let (grid, half) = (
+            (self.size / BUCKET).ceil().as_uvec2().max(UVec2::ONE),
+            self.size * 0.5,
+        );
         let mut buckets = vec![Vec::new(); (grid.x * grid.y) as usize];
         let mut add = |min: Vec2, max: Vec2, id: u32| {
-            let min = ((min - REACH + half) / BUCKET).floor().max(Vec2::ZERO).as_uvec2();
-            let max = ((max + REACH + half) / BUCKET).ceil().max(Vec2::ZERO).as_uvec2().min(grid);
+            let min = ((min - REACH + half) / BUCKET)
+                .floor()
+                .max(Vec2::ZERO)
+                .as_uvec2();
+            let max = ((max + REACH + half) / BUCKET)
+                .ceil()
+                .max(Vec2::ZERO)
+                .as_uvec2()
+                .min(grid);
             for y in min.y..max.y {
                 for x in min.x..max.x {
                     buckets[(y * grid.x + x) as usize].push(id);
@@ -623,7 +735,11 @@ impl RoadMap {
         for (t, track) in self.tracks.iter().enumerate() {
             let wide = track.profile.half_width() + track.profile.side().width;
             for (i, w) in track.knots.windows(2).enumerate() {
-                add(w[0].p.min(w[1].p) - wide, w[0].p.max(w[1].p) + wide, pieces.len() as u32);
+                add(
+                    w[0].p.min(w[1].p) - wide,
+                    w[0].p.max(w[1].p) + wide,
+                    pieces.len() as u32,
+                );
                 pieces.push((t as u32, i as u32));
             }
         }
@@ -644,12 +760,19 @@ impl RoadMap {
             let tips = u32::from(i == 0) + 2 * u32::from(i + 2 == track.knots.len());
             (
                 [a.p.x, a.p.y, a.height, b.p.x, b.p.y, b.height].map(f32::to_bits),
-                [half.to_bits(), side.width.to_bits(), side.height.to_bits(), tips],
+                [
+                    half.to_bits(),
+                    side.width.to_bits(),
+                    side.height.to_bits(),
+                    tips,
+                ],
             )
         };
         let pieces = |map: Option<&Self>| -> HashSet<Key> {
             let tracks = map.into_iter().flat_map(|map| &map.tracks);
-            tracks.flat_map(|track| (0..track.knots.len() - 1).map(|i| key(track, i))).collect()
+            tracks
+                .flat_map(|track| (0..track.knots.len() - 1).map(|i| key(track, i)))
+                .collect()
         };
         for (map, other) in [(old, new), (new, old)] {
             let Some(map) = map else { continue };
@@ -683,7 +806,10 @@ impl RoadMap {
     }
 
     fn cell(&self, p: Vec2) -> UVec2 {
-        ((p + self.size * 0.5) / BUCKET).max(Vec2::ZERO).as_uvec2().min(self.grid - 1)
+        ((p + self.size * 0.5) / BUCKET)
+            .max(Vec2::ZERO)
+            .as_uvec2()
+            .min(self.grid - 1)
     }
 
     fn bucket(&self, p: Vec2) -> &[u32] {
@@ -728,6 +854,82 @@ impl RoadMap {
         }
     }
 
+    /// Where a road needs guard rails. `ground` is the one before the roads.
+    fn rails(&self, track: &Track, ground: &impl Fn(Vec2) -> f32) -> Vec<[Option<f32>; 2]> {
+        /// Without a rail for less than this, it goes on.
+        const GAP: f32 = 16.0;
+        /// Shorter rails are left out.
+        const SHORTEST: f32 = 10.0;
+        let (knots, profile) = (&track.knots, &track.profile);
+        let mut rails = vec![[None; 2]; knots.len()];
+        if profile.guard_rails == GuardRails::None {
+            return rails;
+        }
+        let (half, side) = (profile.half_width(), profile.side());
+        // Sets the knots of every run of `from` shorter than a length.
+        let flip_short = |on: &mut [bool], from: bool, shortest: f32, ends: bool| {
+            let mut i = 0;
+            while i < on.len() {
+                let last = (i..on.len())
+                    .take_while(|j| on[*j] == on[i])
+                    .last()
+                    .unwrap_or(i);
+                let free = i > 0 && last + 1 < on.len();
+                if on[i] == from && (free || ends) && knots[last].along - knots[i].along < shortest
+                {
+                    on[i..=last].fill(!from);
+                }
+                i = last + 1;
+            }
+        };
+        for (s, sign) in [-1.0, 1.0].into_iter().enumerate() {
+            let beside =
+                |knot: &Knot, gap: f32| knot.p + right_of(knot.direction) * (half + gap) * sign;
+            let needed = |i: usize| {
+                let knot = &knots[i];
+                // Outside of a sharp bend, where cars leave the road.
+                let near = |j: &usize| (knots[*j].along - knot.along).abs() < 10.0;
+                let before = (0..i).rev().take_while(near).last().unwrap_or(i);
+                let after = (i..knots.len()).take_while(near).last().unwrap_or(i);
+                let turn = knots[before].direction.angle_to(knots[after].direction);
+                let outside = -turn * sign > 0.6;
+                // Steep enough close by, or high enough a little further.
+                let drops: &[(f32, f32)] = if outside {
+                    &[(4.0, 0.5), (9.0, 1.0), (16.0, 2.0), (24.0, 4.0)]
+                } else {
+                    &[(4.0, 1.4), (9.0, 3.2)]
+                };
+                profile.guard_rails == GuardRails::Both
+                    || drops.iter().any(|(far, drop)| {
+                        knot.height - ground(beside(knot, side.width + far)) > *drop
+                    })
+            };
+            let mut on: Vec<bool> = (0..knots.len()).map(needed).collect();
+            flip_short(&mut on, false, GAP, false);
+            // Never on another road, nor on the other leg of a hairpin.
+            for (on, knot) in on.iter_mut().zip(knots) {
+                let gap = profile.rail_gap();
+                *on &= self.distance(beside(knot, gap)) > gap - side.width - 0.15;
+            }
+            flip_short(&mut on, true, SHORTEST, true);
+            let mut i = 0;
+            while i < on.len() {
+                let last = (i..on.len())
+                    .take_while(|j| on[*j] == on[i])
+                    .last()
+                    .unwrap_or(i);
+                if on[i] {
+                    for k in i..=last {
+                        let along = knots[k].along;
+                        rails[k][s] = Some((along - knots[i].along).min(knots[last].along - along));
+                    }
+                }
+                i = last + 1;
+            }
+        }
+        rails
+    }
+
     /// Height and normal of the road or sidewalk at a point.
     pub(crate) fn surface(&self, p: Vec2) -> Option<(f32, Vec3)> {
         let mut best: Option<Near> = None;
@@ -737,8 +939,15 @@ impl RoadMap {
             }
         });
         let near = best?;
-        let side = if near.asphalt > 0.0 { near.side.height } else { 0.0 };
-        Some((near.height + side, Vec3::new(-near.slope.x, 1.0, -near.slope.y).normalize()))
+        let side = if near.asphalt > 0.0 {
+            near.side.height
+        } else {
+            0.0
+        };
+        Some((
+            near.height + side,
+            Vec3::new(-near.slope.x, 1.0, -near.slope.y).normalize(),
+        ))
     }
 
     /// On the island of a roundabout, the distance to its curb.
@@ -774,7 +983,11 @@ impl RoadMap {
             } else if near.outside <= 0.0 {
                 // Well under the asphalt, but not at the edge of the road, where that
                 // would show.
-                let width = if near.side.paved { near.side.width } else { f32::INFINITY };
+                let width = if near.side.paved {
+                    near.side.width
+                } else {
+                    f32::INFINITY
+                };
                 let (from, to) = ((cell * 1.5).min(width * 0.4), (cell * 2.5).min(width * 0.9));
                 let drop = 0.35 + near.side.height.max(0.0);
                 let level = level - drop * smoothstep(from, to, -near.outside);
@@ -821,9 +1034,11 @@ impl RoadMap {
                     let knots = &self.tracks[t as usize].knots;
                     [knots[0].p, knots[knots.len() - 1].p]
                 };
-                let follow = tips(t).iter().any(|p| tips(u).iter().any(|q| {
-                    p.distance(*q) < 0.01 && p.distance(a).min(p.distance(b)) < 0.01
-                }));
+                let follow = tips(t).iter().any(|p| {
+                    tips(u)
+                        .iter()
+                        .any(|q| p.distance(*q) < 0.01 && p.distance(a).min(p.distance(b)) < 0.01)
+                });
                 let cross = !follow && apart(a, b, c, d) && apart(c, d, a, b);
                 if u != t && cross && seen.insert((t, u)) {
                     crossings.push(a);
@@ -847,7 +1062,12 @@ fn fitted_knots(
             Some(last) => last.along + last.p.distance(*p),
             None => 0.0,
         };
-        knots.push(Knot { p: *p, direction: *direction, along, height: 0.0 });
+        knots.push(Knot {
+            p: *p,
+            direction: *direction,
+            along,
+            height: 0.0,
+        });
     }
     let raw: Vec<f32> = knots.iter().map(|knot| ground(knot.p)).collect();
     let sigma = route.profile.smoothing.max(0.1) * 0.5;
@@ -873,13 +1093,21 @@ fn fitted_knots(
         }
         sum / total
     };
-    let mut heights: Vec<f32> = (0..knots.len()).map(|i| smooth(knots[i].along, i)).collect();
+    let mut heights: Vec<f32> = (0..knots.len())
+        .map(|i| smooth(knots[i].along, i))
+        .collect();
     // What is still missing at each end, spread along the road.
     let ends = [heights[0], heights[heights.len() - 1]];
     let blend = length.clamp(0.01, 40.0);
     for (height, knot) in heights.iter_mut().zip(&knots) {
-        for ((pin, end), distance) in pinned.into_iter().zip(ends).zip([knot.along, length - knot.along]) {
-            *height += pin.map_or(0.0, |pin| (pin - end) * (1.0 - smoothstep(0.0, blend, distance)));
+        for ((pin, end), distance) in pinned
+            .into_iter()
+            .zip(ends)
+            .zip([knot.along, length - knot.along])
+        {
+            *height += pin.map_or(0.0, |pin| {
+                (pin - end) * (1.0 - smoothstep(0.0, blend, distance))
+            });
         }
     }
     for (knot, height) in knots.iter_mut().zip(heights) {
@@ -922,13 +1150,23 @@ impl Track {
         let on = t.clamp(0.0, 1.0);
         let past = (t - on).abs() * length;
         // The road is cut square at its ends.
-        let end = if t < 0.0 { i == 0 } else { t > 1.0 && i + 2 == self.knots.len() };
+        let end = if t < 0.0 {
+            i == 0
+        } else {
+            t > 1.0 && i + 2 == self.knots.len()
+        };
         let lateral = if end {
             axis.perp_dot(p - a.p).abs() / length
         } else {
             p.distance(a.p + axis * on)
         };
-        let beyond = |half: f32| if end { (lateral - half).max(past) } else { lateral - half };
+        let beyond = |half: f32| {
+            if end {
+                (lateral - half).max(past)
+            } else {
+                lateral - half
+            }
+        };
         let (half, side) = (self.profile.half_width(), self.profile.side());
         Near {
             asphalt: beyond(half),
@@ -963,7 +1201,10 @@ impl Place {
             let (first, last) = (corner[0], corner[corner.len() - 1]);
             polygon.push((first.p + arms[i].direction * 3.0, first.side));
             polygon.extend(corner.iter().map(|edge| (edge.p, edge.side)));
-            polygon.push((last.p + arms[(i + 1) % arms.len()].direction * 3.0, last.side));
+            polygon.push((
+                last.p + arms[(i + 1) % arms.len()].direction * 3.0,
+                last.side,
+            ));
         }
         Some(Self {
             kind: node.kind,
@@ -983,7 +1224,11 @@ impl Place {
             asphalt: 0.0,
             outside: 0.0,
             height: self.height,
-            side: Side { width: ISLAND_CURB, height: CURB, paved: true },
+            side: Side {
+                width: ISLAND_CURB,
+                height: CURB,
+                paved: true,
+            },
             slope: Vec2::ZERO,
             island: false,
         };
@@ -1015,7 +1260,11 @@ impl Place {
 /// The edge from one arm to the next one on its right. `alone` if they are the same.
 fn corner(node: &Node, a: &Arm, b: &Arm, alone: bool) -> Vec<EdgePoint> {
     let (u, v, c) = (a.direction, b.direction, node.center);
-    let gap = if alone { TAU } else { (v.to_angle() - u.to_angle()).rem_euclid(TAU) };
+    let gap = if alone {
+        TAU
+    } else {
+        (v.to_angle() - u.to_angle()).rem_euclid(TAU)
+    };
     let (half_a, half_b) = (a.profile.half_width(), b.profile.half_width());
     let start = c + u * node.reach + right_of(u) * half_a;
     let end = c + v * node.reach - right_of(v) * half_b;
@@ -1037,7 +1286,12 @@ fn corner(node: &Node, a: &Arm, b: &Arm, alone: bool) -> Vec<EdgePoint> {
             let sweep = TAU * 0.5 - gap;
             let handle = cut * (1.0 - 4.0 / 3.0 * (sweep * 0.25).tan() / (sweep * 0.5).tan());
             path.push(tip + u * cut);
-            path.extend(curve(tip + u * cut, tip + u * handle, tip + v * handle, tip + v * cut));
+            path.extend(curve(
+                tip + u * cut,
+                tip + u * handle,
+                tip + v * handle,
+                tip + v * cut,
+            ));
         }
         NodeKind::Roundabout { radius } | NodeKind::Circle { radius } => {
             // Smaller entries if the arms are close to each other.
@@ -1061,9 +1315,8 @@ fn corner(node: &Node, a: &Arm, b: &Arm, alone: bool) -> Vec<EdgePoint> {
                 };
                 let quarter = TAU / 4.0;
                 let (from, to) = (spread(half_a, fillet), gap - spread(half_b, fillet));
-                let around = |angle: f32| {
-                    c + Vec2::from_angle(u.to_angle() + angle) * (radius + fillet)
-                };
+                let around =
+                    |angle: f32| c + Vec2::from_angle(u.to_angle() + angle) * (radius + fillet);
                 arc(around(from), fillet, -quarter, from - 2.0 * quarter);
                 arc(c, radius, from, to);
                 arc(around(to), fillet, to + 2.0 * quarter, gap + quarter);
@@ -1128,21 +1381,116 @@ pub(crate) mod tests {
     /// A roundabout, a crossroads and a dead end, on bumpy ground.
     pub(crate) fn town() -> Arc<RoadMap> {
         let mut roads = RoadNetwork::default();
-        let [left, ahead, right] =
-            roads.road(start()).straight(30.0).roundabout(15.0, [-90.0, 0.0, 90.0]);
+        let [left, ahead, right] = roads
+            .road(start())
+            .straight(30.0)
+            .roundabout(15.0, [-90.0, 0.0, 90.0]);
         // The last exit is never used: that side must be closed.
-        let [far_left, far_ahead, _] =
-            roads.road(ahead.with_profile(RoadProfile::street())).straight(25.0).crossroads();
+        let [far_left, far_ahead, _] = roads
+            .road(ahead.with_profile(RoadProfile::street()))
+            .straight(25.0)
+            .crossroads();
         roads.road(left).connect(far_left);
         roads.road(right).straight(10.0).dead_end(8.0);
         roads.road(far_ahead).straight(20.0);
-        RoadMap::new(&roads, Vec2::splat(200.0), None, |p| (p.x * 0.1).sin() * 3.0).unwrap()
+        RoadMap::new(&roads, Vec2::splat(200.0), None, |p| {
+            (p.x * 0.1).sin() * 3.0
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn guard_rails_stand_above_drops() {
+        let rails = |guard_rails, ground: fn(Vec2) -> f32| {
+            let mut roads = RoadNetwork::default();
+            let profile = RoadProfile {
+                guard_rails,
+                ..RoadProfile::country()
+            };
+            roads
+                .road(RoadEnd::new(Vec2::new(-80.0, 0.0), Vec2::X, profile))
+                .straight(120.0);
+            let map = RoadMap::new(&roads, Vec2::splat(200.0), None, ground).unwrap();
+            [0, 1].map(|s| {
+                map.tracks[0]
+                    .rails
+                    .iter()
+                    .filter(|rail| rail[s].is_some())
+                    .count()
+            })
+        };
+        // Right of +X is +Z, where this ground goes down.
+        let slope: fn(Vec2) -> f32 = |p| -0.6 * p.y;
+        let [left, right] = rails(GuardRails::Drops, slope);
+        assert!(left == 0 && right > 20, "{left} {right}");
+        assert_eq!(rails(GuardRails::Drops, |_| 0.0), [0, 0]);
+        assert_eq!(rails(GuardRails::None, slope), [0, 0]);
+        let [left, right] = rails(GuardRails::Both, |_| 0.0);
+        assert!(left == right && left > 20, "{left} {right}");
+    }
+
+    #[test]
+    fn guard_rails_go_around_bends() {
+        let mut roads = RoadNetwork::default();
+        let start = RoadEnd::new(Vec2::new(-60.0, 0.0), Vec2::X, RoadProfile::country());
+        roads
+            .road(start)
+            .straight(60.0)
+            .right(180.0, 9.0)
+            .straight(60.0);
+        // Level around the bend, then down towards +X: too gentle for a straight road.
+        let ground = |p: Vec2| -0.2 * (p.x - 12.0).max(0.0);
+        let map = RoadMap::new(&roads, Vec2::splat(200.0), None, ground).unwrap();
+        let track = &map.tracks[0];
+        let tip = (0..track.knots.len())
+            .max_by(|a, b| track.knots[*a].p.x.total_cmp(&track.knots[*b].p.x));
+        // Turning right, the outside is on the left.
+        assert!(track.rails[tip.unwrap()][0].is_some() && track.rails[tip.unwrap()][1].is_none());
+        assert_eq!(track.rails[5], [None; 2]);
+    }
+
+    #[test]
+    fn guard_rails_keep_off_the_roads() {
+        let mut roads = RoadNetwork::default();
+        let profile = RoadProfile {
+            guard_rails: GuardRails::Both,
+            ..RoadProfile::country()
+        };
+        let start = RoadEnd::new(Vec2::new(-60.0, 0.0), Vec2::X, profile);
+        // A tight hairpin, then a crossroads.
+        let end = roads
+            .road(start)
+            .straight(60.0)
+            .right(180.0, 5.0)
+            .straight(30.0)
+            .crossroads();
+        for end in end {
+            roads.road(end).straight(20.0);
+        }
+        let map = RoadMap::new(&roads, Vec2::splat(200.0), None, |_| 0.0).unwrap();
+        let mut count = 0;
+        for track in &map.tracks {
+            for (knot, rails) in track.knots.iter().zip(&track.rails) {
+                for (rail, sign) in rails.iter().zip([-1.0, 1.0]) {
+                    if rail.is_some() {
+                        let x = (profile.half_width() + profile.rail_gap()) * sign;
+                        let p = knot.p + right_of(knot.direction) * x;
+                        assert!(map.distance(p) > -0.45, "{p}");
+                        count += 1;
+                    }
+                }
+            }
+        }
+        assert!(count > 50);
     }
 
     #[test]
     fn crossings_are_found() {
         let crossings = |roads: &RoadNetwork| {
-            RoadMap::new(roads, Vec2::splat(200.0), None, |_| 0.0).unwrap().crossings().len()
+            RoadMap::new(roads, Vec2::splat(200.0), None, |_| 0.0)
+                .unwrap()
+                .crossings()
+                .len()
         };
         let mut roads = RoadNetwork::default();
         // A road continued by another, with a bend, is fine.
@@ -1159,7 +1507,10 @@ pub(crate) mod tests {
     #[test]
     fn unused_exits_are_closed() {
         let map = town();
-        assert_eq!(map.places.iter().map(|p| p.arms.len()).collect::<Vec<_>>(), [4, 3, 1]);
+        assert_eq!(
+            map.places.iter().map(|p| p.arms.len()).collect::<Vec<_>>(),
+            [4, 3, 1]
+        );
         assert_eq!(map.tracks[0].marks, [Mark::Nothing, Mark::Yield]);
         // Straight through the crossroads, then the side road.
         assert_eq!(map.tracks[1].marks, [Mark::Yield, Mark::Priority]);
@@ -1171,7 +1522,10 @@ pub(crate) mod tests {
         let map = town();
         for track in &map.tracks {
             for w in track.knots.windows(2) {
-                let (a, b) = (map.surface(w[0].p).unwrap().0, map.surface(w[1].p).unwrap().0);
+                let (a, b) = (
+                    map.surface(w[0].p).unwrap().0,
+                    map.surface(w[1].p).unwrap().0,
+                );
                 assert!((a - b).abs() < 0.5, "{a} {b} at {}", w[0].p);
                 assert!(map.shape(w[0].p, 50.0, 0.5) < a - 0.1);
             }
@@ -1200,8 +1554,16 @@ pub(crate) mod tests {
         for place in &town().places {
             for edge in place.corners.iter().flatten() {
                 assert!(edge.p.is_finite() && edge.inward.is_normalized());
-                assert!(place.near(edge.p + edge.inward * 0.3).asphalt < 0.0, "{}", edge.p);
-                assert!(place.near(edge.p - edge.inward * 0.3).asphalt > 0.0, "{}", edge.p);
+                assert!(
+                    place.near(edge.p + edge.inward * 0.3).asphalt < 0.0,
+                    "{}",
+                    edge.p
+                );
+                assert!(
+                    place.near(edge.p - edge.inward * 0.3).asphalt > 0.0,
+                    "{}",
+                    edge.p
+                );
             }
         }
     }

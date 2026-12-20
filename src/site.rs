@@ -10,13 +10,13 @@ use std::{
 use bevy::{math::URect, prelude::*};
 
 use crate::{
-    data::{smoothstep, Grid},
-    edits::{sample_density, sample_surface, Surface},
+    AnimeTerrain, GrassSource, Habitat, HeightSource, ScatterLayer, Shading, TerrainData,
+    data::{Grid, smoothstep},
+    edits::{Surface, sample_density, sample_surface},
     landforms::{islands, mountains, terraces},
     material::linear,
     noise::{fbm, hash, noise, random},
     roads::RoadMap,
-    AnimeTerrain, GrassSource, Habitat, HeightSource, ScatterLayer, Shading, TerrainData,
 };
 
 /// Largest side of the map texture. Larger terrains get larger texels.
@@ -46,17 +46,29 @@ impl<'a> Site<'a> {
         let size = terrain.size.max(Vec2::splat(0.1));
         let cells = (size / terrain.cell_size.max(0.01)).ceil();
         let cells = cells.clamp(Vec2::ONE, Vec2::splat(MAX_CELLS)).as_uvec2();
-        let texel = terrain.map_texel.max(0.01).max(size.max_element() / MAX_MAP);
+        let texel = terrain
+            .map_texel
+            .max(0.01)
+            .max(size.max_element() / MAX_MAP);
         let resolution = (size / texel).round().as_uvec2().max(UVec2::splat(2));
-        Self { terrain, height_image, grass_image, size, cells, resolution, roads: None }
+        Self {
+            terrain,
+            height_image,
+            grass_image,
+            size,
+            cells,
+            resolution,
+            roads: None,
+        }
     }
 
     /// Fits the roads to the ground. Must be done before anything else.
     pub(crate) fn lay_roads(&mut self) {
         let mut network = self.terrain.roads.clone();
         network.append(self.terrain.road_plan.network());
-        self.roads =
-            RoadMap::new(&network, self.size, self.terrain.water_level, |p| self.natural(p));
+        self.roads = RoadMap::new(&network, self.size, self.terrain.water_level, |p| {
+            self.natural(p)
+        });
     }
 
     /// The ground without its roads.
@@ -64,13 +76,18 @@ impl<'a> Site<'a> {
         let (terrain, size, seed) = (self.terrain, self.size, self.terrain.seed);
         let mut height = match &terrain.height {
             HeightSource::Flat => 0.0,
-            HeightSource::Hills { amplitude, wavelength } => {
-                fbm(p / wavelength.max(0.01), 4, seed) * amplitude
-            }
-            HeightSource::Mountains { amplitude, wavelength } => {
-                mountains(p, *amplitude, *wavelength, seed)
-            }
-            HeightSource::Islands { amplitude, wavelength } => {
+            HeightSource::Hills {
+                amplitude,
+                wavelength,
+            } => fbm(p / wavelength.max(0.01), 4, seed) * amplitude,
+            HeightSource::Mountains {
+                amplitude,
+                wavelength,
+            } => mountains(p, *amplitude, *wavelength, seed),
+            HeightSource::Islands {
+                amplitude,
+                wavelength,
+            } => {
                 let sea = terrain.water_level.unwrap_or(0.0);
                 sea + islands(p, size, *amplitude, *wavelength, seed)
             }
@@ -94,7 +111,9 @@ impl<'a> Site<'a> {
                 hills + holes + parapet - floor
             }
             HeightSource::Image { amplitude, .. } => {
-                self.height_image.map_or(0.0, |image| sample_image(image, p / size + 0.5)) * amplitude
+                self.height_image
+                    .map_or(0.0, |image| sample_image(image, p / size + 0.5))
+                    * amplitude
             }
             HeightSource::Function(f) => f(p),
         };
@@ -124,8 +143,14 @@ impl<'a> Site<'a> {
 
     pub(crate) fn everything(&self) -> Window {
         Window {
-            vertices: URect { min: UVec2::ZERO, max: self.cells + 1 },
-            texels: URect { min: UVec2::ZERO, max: self.resolution },
+            vertices: URect {
+                min: UVec2::ZERO,
+                max: self.cells + 1,
+            },
+            texels: URect {
+                min: UVec2::ZERO,
+                max: self.resolution,
+            },
         }
     }
 
@@ -139,13 +164,25 @@ impl<'a> Site<'a> {
             return None;
         }
         let cover = |area: Rect, step: Vec2, limit: UVec2| URect {
-            min: ((area.min + self.size * 0.5) / step).floor().max(Vec2::ZERO).as_uvec2().min(limit - 1),
-            max: ((area.max + self.size * 0.5) / step).ceil().max(Vec2::ZERO).as_uvec2().min(limit - 1)
+            min: ((area.min + self.size * 0.5) / step)
+                .floor()
+                .max(Vec2::ZERO)
+                .as_uvec2()
+                .min(limit - 1),
+            max: ((area.max + self.size * 0.5) / step)
+                .ceil()
+                .max(Vec2::ZERO)
+                .as_uvec2()
+                .min(limit - 1)
                 + 1,
         };
         let texel = self.texel().max_element();
         Some(Window {
-            vertices: cover(area.inflate(quad * 3.0 + texel * 2.0), self.quad(), self.cells + 1),
+            vertices: cover(
+                area.inflate(quad * 3.0 + texel * 2.0),
+                self.quad(),
+                self.cells + 1,
+            ),
             texels: cover(area, self.texel(), self.resolution),
         })
     }
@@ -203,7 +240,11 @@ impl<'a> Site<'a> {
 
         // What the rules say.
         let rules = &terrain.surfaces;
-        let uneven = if rules.is_empty() { 0.0 } else { fbm(p / 9.0, 3, terrain.seed ^ 0x50F) };
+        let uneven = if rules.is_empty() {
+            0.0
+        } else {
+            fbm(p / 9.0, 3, terrain.seed ^ 0x50F)
+        };
         let slope = normal.y.clamp(-1.0, 1.0).acos();
         let rock = rules.rock_slope.map_or(0.0, |from| {
             smoothstep(from - 0.07, from + 0.07, slope + uneven * 0.16)
@@ -230,8 +271,11 @@ impl<'a> Site<'a> {
         let free = 1.0 - painted.iter().sum::<f32>().min(1.0);
         let mix = |rule: f32, surface: Surface| rule * free + painted[surface as usize];
         let mut grass = mix(grass, Surface::Grass);
-        let surfaces =
-            [mix(rock, Surface::Rock), mix(snow, Surface::Snow), mix(sand, Surface::Sand)];
+        let surfaces = [
+            mix(rock, Surface::Rock),
+            mix(snow, Surface::Snow),
+            mix(sand, Surface::Sand),
+        ];
 
         let mut paved = false;
         if let Some(roads) = &self.roads {
@@ -247,7 +291,11 @@ impl<'a> Site<'a> {
         if terrain.water_level.is_some_and(|level| height <= level) {
             grass = 0.0;
         }
-        Cover { grass: byte(grass), surfaces: surfaces.map(byte), paved }
+        Cover {
+            grass: byte(grass),
+            surfaces: surfaces.map(byte),
+            paved,
+        }
     }
 
     fn grass(&self, p: Vec2) -> f32 {
@@ -262,9 +310,9 @@ impl<'a> Site<'a> {
             GrassSource::Patches { coverage, size } => {
                 patches(p / size.max(0.01), *coverage, seed ^ 0x9A55)
             }
-            GrassSource::Image(_) => {
-                self.grass_image.map_or(1.0, |image| sample_image(image, p / self.size + 0.5))
-            }
+            GrassSource::Image(_) => self
+                .grass_image
+                .map_or(1.0, |image| sample_image(image, p / self.size + 0.5)),
             GrassSource::Function(f) => f(p).clamp(0.0, 1.0),
         }
     }
@@ -275,7 +323,10 @@ pub(crate) fn far_cover(terrain: &AnimeTerrain) -> (Vec4, f32) {
     let surface = terrain.layers.iter().find(|layer| {
         layer.shading == Shading::Relief
             && layer.coverage >= 1.0
-            && matches!(layer.habitat, Habitat::Grass | Habitat::Soil | Habitat::Anywhere)
+            && matches!(
+                layer.habitat,
+                Habitat::Grass | Habitat::Soil | Habitat::Anywhere
+            )
     });
     surface.map_or((Vec4::ZERO, 1.0), |layer| {
         let mean = layer.tints.map(linear).into_iter().sum::<Vec4>() / layer.tints.len() as f32;
@@ -318,22 +369,42 @@ impl LayerCover {
         if !layer.painted.is_empty() {
             texel = texel.min(layer.painted.cell());
         }
-        let resolution = (size / texel).ceil().clamp(Vec2::ONE, Vec2::splat(MAX_COVER)).as_uvec2();
-        let texels = par_grid(URect { min: UVec2::ZERO, max: resolution }, |x, y| {
-            let p = texel_center(x, y, resolution, size);
-            let cover = patches(p / patch, layer.coverage, seed) + sample_density(&layer.painted, p);
-            (cover.clamp(0.0, 1.0) * 255.0).round() as u8
-        })
+        let resolution = (size / texel)
+            .ceil()
+            .clamp(Vec2::ONE, Vec2::splat(MAX_COVER))
+            .as_uvec2();
+        let texels = par_grid(
+            URect {
+                min: UVec2::ZERO,
+                max: resolution,
+            },
+            |x, y| {
+                let p = texel_center(x, y, resolution, size);
+                let cover =
+                    patches(p / patch, layer.coverage, seed) + sample_density(&layer.painted, p);
+                (cover.clamp(0.0, 1.0) * 255.0).round() as u8
+            },
+        )
         .values;
-        let inhabited = par_grid(URect { min: UVec2::ZERO, max: chunks }, |x, z| {
-            let chunk = UVec2::new(x, z);
-            let from = (chunk * resolution / chunks).saturating_sub(UVec2::ONE);
-            let to = ((chunk + 1) * resolution / chunks + 1).min(resolution - 1);
-            (from.y..=to.y)
-                .any(|y| (from.x..=to.x).any(|x| texels[(y * resolution.x + x) as usize] > 60))
-        })
+        let inhabited = par_grid(
+            URect {
+                min: UVec2::ZERO,
+                max: chunks,
+            },
+            |x, z| {
+                let chunk = UVec2::new(x, z);
+                let from = (chunk * resolution / chunks).saturating_sub(UVec2::ONE);
+                let to = ((chunk + 1) * resolution / chunks + 1).min(resolution - 1);
+                (from.y..=to.y)
+                    .any(|y| (from.x..=to.x).any(|x| texels[(y * resolution.x + x) as usize] > 60))
+            },
+        )
         .values;
-        Some(Self { size: resolution, texels, inhabited })
+        Some(Self {
+            size: resolution,
+            texels,
+            inhabited,
+        })
     }
 }
 
@@ -365,7 +436,9 @@ fn sample_image(image: &Image, uv: Vec2) -> f32 {
 pub(crate) fn in_parallel<T>(jobs: impl Iterator<Item = T> + Send, run: impl Fn(T) + Sync) {
     let next = Mutex::new(jobs);
     let work = || loop {
-        let Some(job) = next.lock().unwrap().next() else { break };
+        let Some(job) = next.lock().unwrap().next() else {
+            break;
+        };
         run(job);
     };
     if cfg!(target_family = "wasm") {
@@ -382,7 +455,10 @@ pub(crate) fn in_parallel<T>(jobs: impl Iterator<Item = T> + Send, run: impl Fn(
 }
 
 /// Fills a rectangle row by row, on several cores if it is worth it.
-fn par_grid<T: Clone + Default + Send>(rect: URect, value: impl Fn(u32, u32) -> T + Sync) -> Grid<T> {
+fn par_grid<T: Clone + Default + Send>(
+    rect: URect,
+    value: impl Fn(u32, u32) -> T + Sync,
+) -> Grid<T> {
     const ROWS: usize = 4;
     let width = rect.width() as usize;
     let mut values = vec![T::default(); width * rect.height() as usize];
@@ -393,7 +469,10 @@ fn par_grid<T: Clone + Default + Send>(rect: URect, value: impl Fn(u32, u32) -> 
         }
     };
     if values.len() < 600 {
-        values.chunks_mut((width * ROWS).max(1)).enumerate().for_each(fill);
+        values
+            .chunks_mut((width * ROWS).max(1))
+            .enumerate()
+            .for_each(fill);
     } else {
         in_parallel(values.chunks_mut(width * ROWS).enumerate(), fill);
     }
@@ -484,13 +563,20 @@ mod tests {
             water_level: Some(-2.0),
             ..AnimeTerrain::mountains()
         };
-        terrain.road_plan.draw(&[Vec2::new(-40.0, 0.0), Vec2::new(40.0, 10.0)], RoadProfile::street(), 1.0);
+        terrain.road_plan.draw(
+            &[Vec2::new(-40.0, 0.0), Vec2::new(40.0, 10.0)],
+            RoadProfile::street(),
+            1.0,
+        );
         let mut site = Site::new(&terrain, None, None);
         site.lay_roads();
         let mut whole = site.build(site.everything());
 
         let mut edited = terrain.clone();
-        edited.landforms.push(Landform { radius: 9.0, ..Landform::new(LandformKind::Plateau, Vec2::new(-20.0, 22.0)) });
+        edited.landforms.push(Landform {
+            radius: 9.0,
+            ..Landform::new(LandformKind::Plateau, Vec2::new(-20.0, 22.0))
+        });
         for (at, _) in edited.sculpt.around(Vec2::new(30.0, 5.0), 5.0) {
             edited.sculpt.set(at, 1.5);
         }

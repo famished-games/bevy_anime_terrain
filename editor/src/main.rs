@@ -5,17 +5,23 @@
 //! ```
 
 mod camera;
+mod cube;
 mod document;
+mod filter;
+mod inspect;
 mod overlay;
 #[cfg(feature = "script")]
 mod script;
 mod tools;
+mod transform;
+mod trees;
 mod ui;
 
 use std::path::PathBuf;
 
 use bevy::{
-    diagnostic::FrameTimeDiagnosticsPlugin, input::InputSystems, prelude::*, window::PresentMode,
+    diagnostic::FrameTimeDiagnosticsPlugin, input::InputSystems, prelude::*,
+    render::diagnostic::RenderDiagnosticsPlugin, window::PresentMode,
 };
 use bevy_anime_terrain::{AnimeTerrain, AnimeTerrainPlugin, AnimeTerrainStyle};
 use bevy_egui::{EguiPlugin, EguiPrimaryContextPass};
@@ -25,7 +31,10 @@ use document::{AssetFolder, Document, FileDialogs, Map};
 fn main() -> AppExit {
     let (mut root, mut map) = (None, None);
     for argument in std::env::args().skip(1).map(PathBuf::from) {
-        if argument.extension().is_some_and(|extension| extension == "terrain") {
+        if argument
+            .extension()
+            .is_some_and(|extension| extension == "terrain")
+        {
             map = Some(argument);
         } else {
             root = Some(argument);
@@ -34,7 +43,10 @@ fn main() -> AppExit {
     let root = root.unwrap_or_else(|| "assets".into());
     let root = std::path::absolute(&root).unwrap_or(root);
     if let Err(error) = std::fs::create_dir_all(&root) {
-        eprintln!("cannot use {} as the assets folder: {error}", root.display());
+        eprintln!(
+            "cannot use {} as the assets folder: {error}",
+            root.display()
+        );
         return AppExit::error();
     }
     let document = match map.map(Document::open) {
@@ -61,8 +73,12 @@ fn main() -> AppExit {
                 close_when_requested: false,
                 ..default()
             })
-            .set(AssetPlugin { file_path: root.to_string_lossy().into_owned(), ..default() }),
+            .set(AssetPlugin {
+                file_path: root.to_string_lossy().into_owned(),
+                ..default()
+            }),
         FrameTimeDiagnosticsPlugin::default(),
+        RenderDiagnosticsPlugin,
         EguiPlugin::default(),
         AnimeTerrainPlugin,
     ))
@@ -73,6 +89,7 @@ fn main() -> AppExit {
     .init_resource::<tools::Pointer>()
     .init_resource::<ui::Windows>()
     .init_resource::<camera::Sun>()
+    .init_resource::<inspect::Figures>()
     .add_systems(Startup, (spawn_terrain, camera::setup, overlay::setup))
     .add_systems(PreUpdate, tools::follow_pointer.after(InputSystems))
     .add_systems(
@@ -82,6 +99,8 @@ fn main() -> AppExit {
     .add_systems(
         Update,
         (
+            inspect::keys,
+            transform::run,
             tools::shortcuts,
             camera::fly,
             tools::use_tools,

@@ -12,7 +12,7 @@ struct Layer {
     misc: vec4<f32>,
     // grows on grass, grows on bare ground, radius and height of the mesh
     habitat: vec4<f32>,
-    // grows on rock, on snow, on sand
+    // grows on rock, on snow, on sand, then 1 if it casts shadows
     surfaces: vec4<f32>,
     // jitter in metres, size variation, maximum distance, rows of chunks
     scatter: vec4<f32>,
@@ -33,8 +33,14 @@ struct Field {
     eye: vec4<f32>,
     // First survivor of each mesh, number of jobs.
     starts: vec4<u32>,
-    // Plants in an instance of each mesh.
+    // Plants in an instance of each mesh, then 1 if the far one is a picture.
     bunches: vec4<u32>,
+    // 1 if the leaves of the far picture are painted as those of a tree.
+    bunches2: vec4<u32>,
+    // Largest coordinate in each mesh.
+    scales: vec4<f32>,
+    // World to clip, only for the shadow maps.
+    clip: mat4x4<f32>,
 }
 
 // A plant to draw.
@@ -47,4 +53,51 @@ struct Plant {
     yaw: f32,
     // colour variation, normal xz, wind wave
     look: u32,
+}
+
+// What a vertex is, from the last byte of its look. See `PlantVertex` in plants.rs: up
+// to MASKS, the petal mask.
+const MASKS: f32 = 200.0;
+const OWN: u32 = 255u;
+const CARD: u32 = 230u;
+// Above, the smooth wood.
+const SMOOTH_LEAF: u32 = 210u;
+
+// From the root of the plant, without wind.
+fn placed(plant: Plant, local: vec3<f32>) -> vec3<f32> {
+    let s = sin(plant.yaw);
+    let c = cos(plant.yaw);
+    return vec3<f32>(
+        (local.x * c - local.z * s) * plant.width,
+        local.y * plant.height,
+        (local.x * s + local.z * c) * plant.width,
+    );
+}
+
+fn swayed(field: Field, plant: Plant, still: vec3<f32>, height: f32, wave: f32, time: f32) -> vec3<f32> {
+    let phase = plant.luck * 6.283 + plant.position.x * 1.7;
+    let flutter = sin(time * 6.0 + phase) * field.style.wind_detail.y;
+    // Trees are modelled at their real size, the others about one metre tall.
+    let tall = max(field.layer.habitat.w, 1.0);
+    let up = height / tall;
+    let bend = (wave * field.style.wind.z + flutter) * field.layer.misc.y * up * up;
+    var offset = still;
+    offset.x += field.style.wind.x * bend * plant.height * tall;
+    offset.z += field.style.wind.y * bend * plant.height * tall;
+    offset.y *= 1.0 - 0.35 * bend * bend;
+    return offset;
+}
+
+// The corner of a bunch of leaves, -1 to 1, rocked by the wind.
+fn card_side(corner: u32, time: f32, wave: f32) -> vec2<f32> {
+    let side = vec2<f32>(f32(corner & 1u), f32((corner >> 1u) & 1u)) * 2.0 - 1.0;
+    let turn = sin(time * 1.9) * (0.03 + 0.09 * wave);
+    return vec2<f32>(side.x * cos(turn) - side.y * sin(turn), side.x * sin(turn) + side.y * cos(turn));
+}
+
+// In the painting of the leaves: four bunches a row, broad leaves then needles.
+fn card_uv(corner: u32) -> vec2<f32> {
+    let cell = vec2<f32>(f32((corner >> 2u) & 3u), f32(corner >> 4u));
+    let inside = vec2<f32>(f32(corner & 1u), 1.0 - f32((corner >> 1u) & 1u));
+    return (cell + mix(vec2<f32>(0.01), vec2<f32>(0.99), inside)) / vec2<f32>(4.0, 2.0);
 }

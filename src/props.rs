@@ -24,7 +24,14 @@ pub struct Prop {
 
 impl Default for Prop {
     fn default() -> Self {
-        Self { asset: String::new(), position: Vec2::ZERO, lift: 0.0, yaw: 0.0, scale: 1.0, align: false }
+        Self {
+            asset: String::new(),
+            position: Vec2::ZERO,
+            lift: 0.0,
+            yaw: 0.0,
+            scale: 1.0,
+            align: false,
+        }
     }
 }
 
@@ -52,17 +59,23 @@ type Moved = Or<(Changed<AnimeTerrain>, Changed<TerrainData>)>;
 
 pub(crate) fn place_props(
     mut commands: Commands,
-    mut terrains: Query<(Entity, &AnimeTerrain, &TerrainData, Option<&mut PropEntities>), Moved>,
+    mut terrains: Query<
+        (
+            Entity,
+            &AnimeTerrain,
+            &TerrainData,
+            Option<&mut PropEntities>,
+        ),
+        Moved,
+    >,
     mut transforms: Query<&mut Transform>,
     server: Res<AssetServer>,
 ) {
     for (terrain, recipe, data, entities) in &mut terrains {
-        let Some(mut entities) = entities else {
-            if !recipe.props.is_empty() {
-                commands.entity(terrain).insert(PropEntities::default());
-            }
-            continue;
-        };
+        // Filled right now, even the first time: nothing may ever change again.
+        let mut first = PropEntities::default();
+        let is_first = entities.is_none();
+        let entities = entities.map_or(&mut first, Mut::into_inner);
         while entities.0.len() > recipe.props.len() {
             if let Some((_, entity)) = entities.0.pop() {
                 commands.entity(entity).despawn();
@@ -85,8 +98,13 @@ pub(crate) fn place_props(
             } else {
                 format!("{}#Scene0", prop.asset)
             };
-            let entity =
-                commands.spawn((WorldAssetRoot(server.load(path)), transform, ChildOf(terrain))).id();
+            let entity = commands
+                .spawn((
+                    WorldAssetRoot(server.load(path)),
+                    transform,
+                    ChildOf(terrain),
+                ))
+                .id();
             let entry = (prop.asset.clone(), entity);
             if i < entities.0.len() {
                 entities.0[i] = entry;
@@ -94,5 +112,38 @@ pub(crate) fn place_props(
                 entities.0.push(entry);
             }
         }
+        if is_first && !first.0.is_empty() {
+            commands.entity(terrain).insert(first);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn props_are_there_without_any_later_change() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.init_asset::<bevy::world_serialization::WorldAsset>()
+            .add_systems(Update, place_props);
+        let recipe = AnimeTerrain {
+            size: Vec2::splat(20.0),
+            props: vec![
+                Prop {
+                    asset: "props/cabin.glb".into(),
+                    ..default()
+                };
+                2
+            ],
+            ..default()
+        };
+        let data = crate::data::tests::flat(UVec2::splat(20));
+        app.world_mut().spawn((recipe, data));
+        app.update();
+        app.update();
+        let mut props = app.world_mut().query::<&WorldAssetRoot>();
+        assert_eq!(props.iter(app.world()).count(), 2);
     }
 }

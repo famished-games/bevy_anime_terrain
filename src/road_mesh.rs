@@ -1,4 +1,4 @@
-//! Meshes and material of the roads: asphalt, sidewalks, islands, signs and lamps.
+//! Meshes and material of the roads: asphalt, sidewalks, islands, signs, lamps and guard rails.
 
 use std::f32::consts::TAU;
 
@@ -14,8 +14,12 @@ use bevy::{
 };
 
 use crate::{
+    inspect::TriangleKey,
     material::StyleUniform,
-    roads::{right_of, CenterLine, Mark, NodeKind, Place, RoadMap, RoadProfile, Side, Track, CURB, ISLAND_CURB},
+    roads::{
+        CURB, CenterLine, ISLAND_CURB, Mark, NodeKind, Place, RoadMap, RoadProfile, Side, Track,
+        right_of,
+    },
 };
 
 const ROAD_SHADER: &str = "embedded://bevy_anime_terrain/shaders/road.wesl";
@@ -56,11 +60,18 @@ impl RoadUniform {
 
 /// Material of the roads and of what stands along them.
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
+#[bind_group_data(TriangleKey)]
 pub struct RoadMaterial {
     #[uniform(0)]
     pub(crate) style: StyleUniform,
     #[uniform(1)]
     pub(crate) road: RoadUniform,
+}
+
+impl From<&RoadMaterial> for TriangleKey {
+    fn from(material: &RoadMaterial) -> Self {
+        Self::new(material.style.triangles())
+    }
 }
 
 impl Material for RoadMaterial {
@@ -76,8 +87,9 @@ impl Material for RoadMaterial {
         _: &MaterialPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         _: &MeshVertexBufferLayoutRef,
-        _: MaterialPipelineKey<Self>,
+        key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        key.bind_group_data.specialize(descriptor);
         // Signs and curbs are thin sheets.
         descriptor.primitive.cull_mode = None;
         Ok(())
@@ -87,7 +99,7 @@ impl Material for RoadMaterial {
 pub(crate) struct RoadPart {
     pub road: RoadUniform,
     pub mesh: Mesh,
-    /// Signs and lamps, whose shadows show.
+    /// Signs, lamps and guard rails, whose shadows show.
     pub stands: bool,
 }
 
@@ -141,7 +153,12 @@ impl Builder {
         for row in rows {
             let row: Vec<u32> = row.iter().map(|v| self.add(*v)).collect();
             if let Some(previous) = previous {
-                for (a, b) in previous.as_chunks::<2>().0.iter().zip(row.as_chunks::<2>().0) {
+                for (a, b) in previous
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .zip(row.as_chunks::<2>().0)
+                {
                     self.indices.extend([a[0], a[1], b[0], b[0], a[1], b[1]]);
                 }
             }
@@ -171,7 +188,11 @@ impl Builder {
             let (n, u, v) = (axes[i], axes[(i + 1) % 3], axes[(i + 2) % 3]);
             for n in [n, -n] {
                 let c = center + n;
-                self.fan(&[c - u - v, c + u - v, c + u + v, c - u + v], n.normalize(), color);
+                self.fan(
+                    &[c - u - v, c + u - v, c + u + v, c - u + v],
+                    n.normalize(),
+                    color,
+                );
             }
         }
     }
@@ -179,11 +200,16 @@ impl Builder {
     /// A vertical pole with six sides.
     fn pole(&mut self, foot: Vec3, height: f32, radius: Vec2, color: Vec3) {
         for i in 0..6 {
-            let [a, b, middle] =
-                [i as f32, i as f32 + 1.0, i as f32 + 0.5].map(|i| Vec3::from_angle_y(i * TAU / 6.0));
+            let [a, b, middle] = [i as f32, i as f32 + 1.0, i as f32 + 0.5]
+                .map(|i| Vec3::from_angle_y(i * TAU / 6.0));
             let top = foot + Vec3::Y * height;
             self.fan(
-                &[foot + a * radius.x, foot + b * radius.x, top + b * radius.y, top + a * radius.y],
+                &[
+                    foot + a * radius.x,
+                    foot + b * radius.x,
+                    top + b * radius.y,
+                    top + a * radius.y,
+                ],
                 middle,
                 color,
             );
@@ -192,13 +218,16 @@ impl Builder {
 
     fn build(self) -> Option<Mesh> {
         (!self.indices.is_empty()).then(|| {
-            Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
-                .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
-                .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
-                .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
-                .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, self.ends)
-                .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.data)
-                .with_inserted_indices(Indices::U32(self.indices))
+            Mesh::new(
+                PrimitiveTopology::TriangleList,
+                RenderAssetUsages::default(),
+            )
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, self.ends)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.data)
+            .with_inserted_indices(Indices::U32(self.indices))
         })
     }
 }
@@ -230,8 +259,11 @@ fn side_section(edge: Vec3, out: Vec2, up: Vec3, side: Side, along: f32) -> [Ver
     let out = flat(out);
     let top = edge + Vec3::Y * side.height;
     let far = top + out * side.width;
-    let (matter, face) =
-        if side.paved { (Matter::Sidewalk, Matter::Curb) } else { (Matter::Gravel, Matter::Gravel) };
+    let (matter, face) = if side.paved {
+        (Matter::Sidewalk, Matter::Curb)
+    } else {
+        (Matter::Gravel, Matter::Gravel)
+    };
     let vertex = |p: Vec3, normal: Vec3, across: f32, matter: Matter| Vertex {
         p,
         normal,
@@ -263,23 +295,36 @@ pub(crate) fn road_parts(map: &RoadMap) -> Vec<RoadPart> {
             let mut builder = Builder::default();
             ribbon(&mut builder, map, track, range.clone());
             let mesh = builder.build();
-            parts.extend(mesh.map(|mesh| RoadPart { road: road.clone(), mesh, stands: false }));
+            parts.extend(mesh.map(|mesh| RoadPart {
+                road: road.clone(),
+                mesh,
+                stands: false,
+            }));
             let mut builder = Builder::default();
             lamps(&mut builder, map, track, range.clone());
+            guard_rails(&mut builder, map, track, range.clone());
             for (end, knot) in [0, last].into_iter().enumerate() {
                 if range.contains(&knot) && map.signs {
                     sign(&mut builder, map, track, end);
                 }
             }
             let mesh = builder.build();
-            parts.extend(mesh.map(|mesh| RoadPart { road: default(), mesh, stands: true }));
+            parts.extend(mesh.map(|mesh| RoadPart {
+                road: default(),
+                mesh,
+                stands: true,
+            }));
         }
     }
     for place in &map.places {
         let mut builder = Builder::default();
         pavement(&mut builder, map, place);
         let mesh = builder.build();
-        parts.extend(mesh.map(|mesh| RoadPart { road: default(), mesh, stands: false }));
+        parts.extend(mesh.map(|mesh| RoadPart {
+            road: default(),
+            mesh,
+            stands: false,
+        }));
     }
     parts
 }
@@ -288,7 +333,12 @@ fn inside(map: &RoadMap, p: Vec2) -> bool {
     p.abs().cmple(map.size * 0.5).all()
 }
 
-fn ribbon(builder: &mut Builder, map: &RoadMap, track: &Track, range: std::ops::RangeInclusive<usize>) {
+fn ribbon(
+    builder: &mut Builder,
+    map: &RoadMap,
+    track: &Track,
+    range: std::ops::RangeInclusive<usize>,
+) {
     let knots = &track.knots;
     let length = knots[knots.len() - 1].along;
     let (half, side) = (track.profile.half_width(), track.profile.side());
@@ -296,7 +346,10 @@ fn ribbon(builder: &mut Builder, map: &RoadMap, track: &Track, range: std::ops::
     let row = |i: usize| -> Vec<Vertex> {
         let knot = &knots[i];
         let right = right_of(knot.direction);
-        let (before, after) = (&knots[i.saturating_sub(1)], &knots[(i + 1).min(knots.len() - 1)]);
+        let (before, after) = (
+            &knots[i.saturating_sub(1)],
+            &knots[(i + 1).min(knots.len() - 1)],
+        );
         let slope = (after.height - before.height) / (after.along - before.along);
         let up = (Vec3::Y - flat(knot.direction) * slope).normalize();
         let asphalt = [-half, half].map(|x| Vertex {
@@ -307,9 +360,18 @@ fn ribbon(builder: &mut Builder, map: &RoadMap, track: &Track, range: std::ops::
             data: Vec4::new(marks[0], marks[1], 0.0, Matter::Road as u32 as f32),
         });
         let sides = [-right, right].map(|out| {
-            side_section(at(knot.p + out * half, knot.height), out, up, side, knot.along)
+            side_section(
+                at(knot.p + out * half, knot.height),
+                out,
+                up,
+                side,
+                knot.along,
+            )
         });
-        asphalt.into_iter().chain(sides.into_iter().flatten()).collect()
+        asphalt
+            .into_iter()
+            .chain(sides.into_iter().flatten())
+            .collect()
     };
     // Roads may run past the border of the terrain, but are not drawn there.
     let mut rows = Vec::new();
@@ -324,9 +386,14 @@ fn ribbon(builder: &mut Builder, map: &RoadMap, track: &Track, range: std::ops::
     }
     // Close the free ends.
     for (end, knot) in [0, knots.len() - 1].into_iter().enumerate() {
-        if range.contains(&knot) && track.marks[end] == Mark::Nothing && inside(map, knots[knot].p) {
+        if range.contains(&knot) && track.marks[end] == Mark::Nothing && inside(map, knots[knot].p)
+        {
             let knot = &knots[knot];
-            let out = if end == 0 { -knot.direction } else { knot.direction };
+            let out = if end == 0 {
+                -knot.direction
+            } else {
+                knot.direction
+            };
             let across = right_of(knot.direction) * (half + side.width);
             let points = [-across, across].map(|x| at(knot.p + x, knot.height));
             let down = Vec3::Y * 0.9;
@@ -352,7 +419,11 @@ fn pavement(builder: &mut Builder, map: &RoadMap, place: &Place) {
     // Wide enough for the painted edge.
     const BORDER: f32 = 0.8;
     // Slightly under the border of the island: their vertices do not match.
-    let hole = if place.hole > 0.0 { place.hole + BORDER * 0.7 } else { 0.0 };
+    let hole = if place.hole > 0.0 {
+        place.hole + BORDER * 0.7
+    } else {
+        0.0
+    };
     let toward_center = |p: Vec2| place.center + (p - place.center).normalize_or_zero() * hole;
 
     let mut rim = Vec::new();
@@ -360,8 +431,15 @@ fn pavement(builder: &mut Builder, map: &RoadMap, place: &Place) {
         let (mut edge_rows, mut side_rows, mut along) = (vec![], vec![], 0.0);
         for (i, edge) in corner.iter().enumerate() {
             let inner = edge.p + edge.inward * BORDER;
-            edge_rows.push(vec![vertex(edge.p, 0.0, edge.line), vertex(inner, BORDER, edge.line)]);
-            along += if i > 0 { edge.p.distance(corner[i - 1].p) } else { 0.0 };
+            edge_rows.push(vec![
+                vertex(edge.p, 0.0, edge.line),
+                vertex(inner, BORDER, edge.line),
+            ]);
+            along += if i > 0 {
+                edge.p.distance(corner[i - 1].p)
+            } else {
+                0.0
+            };
             let section = side_section(at(edge.p, h), -edge.inward, Vec3::Y, edge.side, along);
             side_rows.push(section.to_vec());
             rim.push(inner);
@@ -377,7 +455,10 @@ fn pavement(builder: &mut Builder, map: &RoadMap, place: &Place) {
         let steps = (a.distance(b) / 1.5).ceil().max(1.0) as u32;
         for k in 0..steps {
             let p = a.lerp(b, k as f32 / steps as f32);
-            rows.push(vec![vertex(p, 9.0, 0.0), vertex(toward_center(p), 9.0, 0.0)]);
+            rows.push(vec![
+                vertex(p, 9.0, 0.0),
+                vertex(toward_center(p), 9.0, 0.0),
+            ]);
         }
     }
     rows.extend(rows.first().cloned());
@@ -390,8 +471,15 @@ fn pavement(builder: &mut Builder, map: &RoadMap, place: &Place) {
             let angle = i as f32 / steps as f32 * TAU;
             let out = Vec2::from_angle(angle);
             let edge = place.center + out * place.hole;
-            edge_rows.push(vec![vertex(edge, 0.0, 1.0), vertex(edge + out * BORDER, BORDER, 1.0)]);
-            let side = Side { width: ISLAND_CURB, height: CURB, paved: true };
+            edge_rows.push(vec![
+                vertex(edge, 0.0, 1.0),
+                vertex(edge + out * BORDER, BORDER, 1.0),
+            ]);
+            let side = Side {
+                width: ISLAND_CURB,
+                height: CURB,
+                paved: true,
+            };
             let along = angle * place.hole;
             curb_rows.push(side_section(at(edge, h), -out, Vec3::Y, side, along).to_vec());
         }
@@ -412,9 +500,7 @@ fn splitter(builder: &mut Builder, place: &Place, direction: Vec2, from: f32) {
         return;
     }
     let right = right_of(direction);
-    let low = |x: f32, along: f32| {
-        at(place.center + direction * along + right * x, place.height)
-    };
+    let low = |x: f32, along: f32| at(place.center + direction * along + right * x, place.height);
     let (wide, narrow) = (((to - from) * 0.22).min(1.1), 0.2);
     let outline = [
         low(-wide + 0.2, from),
@@ -432,8 +518,10 @@ fn splitter(builder: &mut Builder, place: &Place, direction: Vec2, from: f32) {
         data: Vec4::new(1.0, 0.0, 0.0, matter as u32 as f32),
     };
     let up = Vec3::Y * CURB;
-    let top: Vec<u32> =
-        outline.iter().map(|p| builder.add(vertex(*p + up, Vec3::Y, Matter::Sidewalk))).collect();
+    let top: Vec<u32> = outline
+        .iter()
+        .map(|p| builder.add(vertex(*p + up, Vec3::Y, Matter::Sidewalk)))
+        .collect();
     for i in 2..top.len() {
         builder.indices.extend([top[0], top[i - 1], top[i]]);
     }
@@ -441,8 +529,14 @@ fn splitter(builder: &mut Builder, place: &Place, direction: Vec2, from: f32) {
         let b = outline[(i + 1) % outline.len()];
         let normal = (b - a).cross(Vec3::Y).normalize();
         builder.sweep(&[
-            vec![vertex(*a, normal, Matter::Curb), vertex(*a + up, normal, Matter::Curb)],
-            vec![vertex(b, normal, Matter::Curb), vertex(b + up, normal, Matter::Curb)],
+            vec![
+                vertex(*a, normal, Matter::Curb),
+                vertex(*a + up, normal, Matter::Curb),
+            ],
+            vec![
+                vertex(b, normal, Matter::Curb),
+                vertex(b + up, normal, Matter::Curb),
+            ],
         ]);
     }
 }
@@ -451,10 +545,18 @@ fn splitter(builder: &mut Builder, place: &Place, direction: Vec2, from: f32) {
 fn beside(track: &Track, knot: usize, right: f32, gap: f32) -> Vec3 {
     let knot = &track.knots[knot];
     let x = (track.profile.half_width() + gap) * right;
-    at(knot.p + right_of(knot.direction) * x, knot.height + track.profile.side().height)
+    at(
+        knot.p + right_of(knot.direction) * x,
+        knot.height + track.profile.side().height,
+    )
 }
 
-fn lamps(builder: &mut Builder, map: &RoadMap, track: &Track, range: std::ops::RangeInclusive<usize>) {
+fn lamps(
+    builder: &mut Builder,
+    map: &RoadMap,
+    track: &Track,
+    range: std::ops::RangeInclusive<usize>,
+) {
     let spacing = track.profile.lamp_spacing;
     if spacing < 1.0 {
         return;
@@ -469,7 +571,13 @@ fn lamps(builder: &mut Builder, map: &RoadMap, track: &Track, range: std::ops::R
             continue;
         }
         let right = if number(i) % 2 == 0 { 1.0 } else { -1.0 };
-        let foot = beside(track, i, right, 0.45) - Vec3::Y * 0.3;
+        // Behind the guard rail of a road without sidewalks.
+        let gap = if track.profile.sidewalk > 0.0 {
+            0.45
+        } else {
+            1.0
+        };
+        let foot = beside(track, i, right, gap) - Vec3::Y * 0.3;
         if !inside(map, foot.xz()) {
             continue;
         }
@@ -478,7 +586,11 @@ fn lamps(builder: &mut Builder, map: &RoadMap, track: &Track, range: std::ops::R
         builder.pole(foot, 1.1, Vec2::splat(0.12), dark);
         builder.pole(foot, 6.6, Vec2::new(0.085, 0.055), metal);
         let top = foot + Vec3::Y * 6.55;
-        builder.cuboid(top + road * 0.85, [road * 0.9, Vec3::Y * 0.04, forward * 0.04], metal);
+        builder.cuboid(
+            top + road * 0.85,
+            [road * 0.9, Vec3::Y * 0.04, forward * 0.04],
+            metal,
+        );
         let head = top + road * 1.9;
         builder.cuboid(head, [road * 0.42, Vec3::Y * 0.06, forward * 0.14], dark);
         builder.cuboid(
@@ -486,6 +598,63 @@ fn lamps(builder: &mut Builder, map: &RoadMap, track: &Track, range: std::ops::R
             [road * 0.36, Vec3::Y * 0.02, forward * 0.1],
             rgb(0xFF, 0xF0, 0xC4),
         );
+    }
+}
+
+/// Corrugated steel beams on posts. They go down into the ground at their ends.
+fn guard_rails(
+    builder: &mut Builder,
+    map: &RoadMap,
+    track: &Track,
+    range: std::ops::RangeInclusive<usize>,
+) {
+    /// Height of each fold, and how far it comes towards the road.
+    const FOLDS: [Vec2; 7] = [
+        Vec2::new(0.80, 0.0),
+        Vec2::new(0.74, 0.09),
+        Vec2::new(0.67, 0.09),
+        Vec2::new(0.61, 0.02),
+        Vec2::new(0.55, 0.09),
+        Vec2::new(0.48, 0.09),
+        Vec2::new(0.42, 0.0),
+    ];
+    const POSTS: f32 = 4.0;
+    let (steel, post) = (rgb(0xC9, 0xCE, 0xD4), rgb(0x7C, 0x84, 0x8E));
+    let gap = track.profile.rail_gap();
+    let number = |i: usize| (track.knots[i].along / POSTS) as u32;
+    for (s, sign) in [-1.0, 1.0].into_iter().enumerate() {
+        let mut rows = Vec::new();
+        for i in range.clone() {
+            let foot = beside(track, i, sign, gap);
+            let rail = track.rails[i][s].filter(|_| inside(map, foot.xz()));
+            if let Some(to_end) = rail {
+                let road = flat(right_of(track.knots[i].direction)) * -sign;
+                let sunk = 0.85 * (1.0 - (to_end / 4.0).min(1.0)).powi(2);
+                let point = |fold: Vec2| foot + Vec3::Y * (fold.x - sunk) + road * fold.y;
+                let row = FOLDS.windows(2).flat_map(|fold| {
+                    let [a, b] = [fold[0], fold[1]];
+                    // Across the fold, towards the road.
+                    let normal = (road * (a.x - b.x) + Vec3::Y * (b.y - a.y)).normalize();
+                    [a, b].map(|fold| Vertex {
+                        p: point(fold),
+                        normal,
+                        uv: Vec2::ZERO,
+                        to_end: 0.0,
+                        data: steel.extend(Matter::Paint as u32 as f32),
+                    })
+                });
+                rows.push(row.collect());
+                // The first knot of a piece is the last one of the piece before.
+                if i > *range.start() && number(i) != number(i - 1) && to_end > 2.0 {
+                    let forward = flat(track.knots[i].direction);
+                    let center = foot - road * 0.07 + Vec3::Y * 0.14;
+                    builder.cuboid(center, [road * 0.06, Vec3::Y * 0.62, forward * 0.05], post);
+                }
+            }
+            if rail.is_none() || i == *range.end() {
+                builder.sweep(&std::mem::take(&mut rows));
+            }
+        }
     }
 }
 
@@ -507,16 +676,25 @@ fn sign(builder: &mut Builder, map: &RoadMap, track: &Track, end: usize) {
     // Just before the line, which is further back when there is a crosswalk.
     let back = if track.profile.crosswalks { 6.5 } else { 1.8 };
     let along = if end == 0 { back } else { length - back };
-    let Some(i) = track.knots.iter().position(|knot| knot.along >= along) else { return };
+    let Some(i) = track.knots.iter().position(|knot| knot.along >= along) else {
+        return;
+    };
     let heading = track.knots[i].direction * if end == 0 { -1.0 } else { 1.0 };
     let side = if map.drive_on_left { -1.0 } else { 1.0 };
-    let gap = if track.profile.sidewalk > 0.0 { 0.5 } else { 1.3 };
+    let gap = if track.profile.sidewalk > 0.0 {
+        0.5
+    } else {
+        1.3
+    };
     let foot = beside(track, i, if end == 0 { -side } else { side }, gap) - Vec3::Y * 0.5;
     if !inside(map, foot.xz()) {
         return;
     }
-    let (grey, white, red) =
-        (rgb(0x9A, 0xA0, 0xA8), rgb(0xF6, 0xF4, 0xEE), rgb(0xD2, 0x20, 0x28));
+    let (grey, white, red) = (
+        rgb(0x9A, 0xA0, 0xA8),
+        rgb(0xF6, 0xF4, 0xEE),
+        rgb(0xD2, 0x20, 0x28),
+    );
     builder.pole(foot, 3.2, Vec2::splat(0.045), grey);
 
     let (toward, across) = (flat(-heading), flat(right_of(heading)));
@@ -542,7 +720,12 @@ fn sign(builder: &mut Builder, map: &RoadMap, track: &Track, end: usize) {
                     let y = (2.0 - row as f32) * pixel * 1.25;
                     let middle = center + across * x + Vec3::Y * y + toward * 0.036;
                     let (a, b) = (across * pixel * 0.52, Vec3::Y * pixel * 0.65);
-                    let points = [middle - a - b, middle + a - b, middle + a + b, middle - a + b];
+                    let points = [
+                        middle - a - b,
+                        middle + a - b,
+                        middle + a + b,
+                        middle - a + b,
+                    ];
                     builder.fan(&points, toward, white);
                 }
             }

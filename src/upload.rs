@@ -7,13 +7,13 @@ use bevy::{
     math::URect,
     prelude::*,
     render::{
+        ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems,
         render_asset::RenderAssets,
         render_resource::{
             Extent3d, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect,
         },
         renderer::RenderQueue,
         texture::GpuImage,
-        ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems,
     },
 };
 
@@ -60,7 +60,11 @@ fn write(
             TexelCopyTextureInfo {
                 texture: &image.texture,
                 mip_level: 0,
-                origin: Origin3d { x: update.rect.min.x, y: update.rect.min.y, z: 0 },
+                origin: Origin3d {
+                    x: update.rect.min.x,
+                    y: update.rect.min.y,
+                    z: 0,
+                },
                 aspect: TextureAspect::All,
             },
             &update.pixels,
@@ -69,7 +73,11 @@ fn write(
                 bytes_per_row: Some(size.x * 4),
                 rows_per_image: None,
             },
-            Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 },
+            Extent3d {
+                width: size.x,
+                height: size.y,
+                depth_or_array_layers: 1,
+            },
         );
         false
     });
