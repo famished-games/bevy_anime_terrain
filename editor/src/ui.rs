@@ -794,9 +794,7 @@ fn tool_settings(
             }
             ui.horizontal_wrapped(|ui| {
                 for (i, layer) in layers.iter().enumerate() {
-                    ui.push_id(i, |ui| {
-                        ui.selectable_value(&mut editor.layer, i, layer_name(layer))
-                    });
+                    ui.selectable_value(&mut editor.layer, i, layer_name(layer));
                 }
             });
             brush(ui, editor);

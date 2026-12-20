@@ -251,7 +251,7 @@ pub fn list(ui: &mut Ui, terrain: &mut AnimeTerrain, chosen: &mut usize) {
             } else {
                 &layer.name
             };
-            ui.push_id(i, |ui| ui.selectable_value(chosen, i, name));
+            ui.selectable_value(chosen, i, name);
         }
     });
     ui.horizontal(|ui| {
