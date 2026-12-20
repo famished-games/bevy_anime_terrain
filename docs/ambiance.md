@@ -64,6 +64,10 @@ fn soir(time: Res<Time>, mut styles: Query<&mut AnimeTerrainStyle>) {
 
 ## Nuit et météo
 
+![avant / après](images/weather_before_after.jpg)
+
+Avant à gauche, après à droite : la même vue de jour et de nuit, puis par beau temps, sous la pluie, sous l'orage et sous la neige.
+
 | | |
 |---|---|
 | ![crépuscule](images/weather_dusk.jpg)<br>Crépuscule, `sun.y` = −2 | ![nuit](images/weather_night.jpg)<br>Nuit, `sun.y` = −20 |
