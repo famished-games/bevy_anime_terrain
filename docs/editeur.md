@@ -88,6 +88,19 @@ mi-distance et de loin.
 
 ![outil Arbres](images/editor_trees.jpg)
 
+### 25 modèles
+
+« Nouvel arbre… » en propose 25, à régler ensuite : feuillus, conifères, arbres en fleurs, aux
+couleurs d'automne, buissons. Ils sont tous plantés dans `assets/maps/arboretum.terrain`.
+
+![les 25 modèles d'arbres](images/trees_all.jpg)
+
+![l'arboretum](images/arboretum.jpg)
+
+Un arbre est planté en peignant une zone, pas un par un. Les grands arbres sont espacés :
+une touche de pinceau trop petite peut n'en faire pousser aucun. Agrandissez le pinceau, ou
+repassez.
+
 ## Ajouter vos modèles
 
 Copiez un `.glb` n'importe où dans `assets` (ou bouton « Importer… »). Il apparaît aussitôt :

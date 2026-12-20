@@ -238,7 +238,8 @@ l'écran, ni derrière une colline. Le coût par image dépend donc de la distan
 
 ![outil Arbres](docs/images/editor_trees.jpg)
 
-L'outil **Arbres** de l'éditeur part d'un modèle (chêne, bouleau, sapin, cerisier…) et règle
+L'outil **Arbres** de l'éditeur part d'un des 25 modèles (chêne, camphrier géant, érable rouge,
+ginkgo, pin parasol, cyprès, jacaranda, cerisier, hortensia… [tous en images](docs/editeur.md#25-modèles)) et règle
 sa silhouette, ses touffes et ses couleurs. L'aperçu montre les trois versions, fabriquées
 à partir des mêmes réglages :
 
