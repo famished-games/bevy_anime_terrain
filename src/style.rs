@@ -77,6 +77,9 @@ pub struct AnimeTerrainStyle {
     pub wind_flutter: f32,
     /// How much a passing wave darkens the grass.
     pub wind_shade: f32,
+    /// Gusts sweeping across the fields and laying the grass down, from 0 to 1. A storm
+    /// brings them too.
+    pub gusts: f32,
 
     /// Colour the terrain fades to in the distance; match it to your sky.
     pub haze: Color,
@@ -101,7 +104,7 @@ pub struct AnimeTerrainStyle {
     pub snowfall: f32,
     /// Snow lying on the ground and on the plants, from 0 to 1.
     pub snow_cover: f32,
-    /// Lightning and gusts, from 0 to 1.
+    /// Lightning, from 0 to 1. Brings gusts, and slants the rain.
     pub storm: f32,
 }
 
@@ -171,6 +174,7 @@ impl AnimeTerrainStyle {
             snowfall: 0.0,
             snow_cover: 0.0,
             storm: 0.0,
+            gusts: 0.0,
         }
     }
 

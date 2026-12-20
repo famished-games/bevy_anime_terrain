@@ -31,7 +31,7 @@ fn vertex(in: Vertex) -> Varyings {
     let box = vec3<f32>(fall.kind.z, fall.kind.w, fall.kind.z);
     let r = vec3<f32>(hash(vec2<f32>(n, 0.13)), hash(vec2<f32>(n, 2.71)), hash(vec2<f32>(n, 5.37)));
     let t = globals.time;
-    let gusts = 1.0 + style.weather.w;
+    let gusts = 1.0 + style.cover.z;
     let wind = vec3<f32>(style.wind.x, 0.0, style.wind.y) * style.wind.z * select(5.0, 2.2, snow) * gusts;
     let speed = select(10.0, 1.1, snow) * mix(0.8, 1.2, r.x);
     let velocity = wind - vec3<f32>(0.0, speed, 0.0);

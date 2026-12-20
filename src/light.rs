@@ -64,6 +64,13 @@ impl AnimeTerrainStyle {
         t * t * (3.0 - 2.0 * t)
     }
 
+    /// How hard the gusts blow, from 0 to 1: a storm brings them too.
+    pub fn gustiness(&self) -> f32 {
+        self.gusts
+            .clamp(0.0, 1.0)
+            .max(self.storm.clamp(0.0, 1.0) * 0.8)
+    }
+
     /// How much of the sky the clouds hide, from 0 to 1.
     pub fn overcast(&self) -> f32 {
         let wet = |v: f32| v.clamp(0.0, 1.0);
@@ -263,6 +270,21 @@ mod tests {
         // A pale blue light.
         let color = at(-20.0).sun_color().to_linear();
         assert!(color.blue > color.red);
+    }
+
+    #[test]
+    fn a_storm_brings_gusts() {
+        assert_eq!(AnimeTerrainStyle::default().gustiness(), 0.0);
+        let storm = AnimeTerrainStyle {
+            storm: 1.0,
+            ..default()
+        };
+        assert!(storm.gustiness() > 0.5);
+        let gusts = AnimeTerrainStyle {
+            gusts: 3.0,
+            ..default()
+        };
+        assert_eq!(gusts.gustiness(), 1.0);
     }
 
     #[test]

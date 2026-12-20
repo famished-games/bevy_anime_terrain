@@ -89,8 +89,9 @@ soleil du jeu : `Hills`, `Forest`, `Mountains`, `SnowyMountains`, `Islands` ou `
 | ![orage](docs/images/weather_storm.jpg) | ![lune](docs/images/weather_moon.jpg) |
 
 Sous l'horizon (`sun.y` < 0), la nuit tombe, la lune se lève avec les étoiles et les
-lampadaires s'allument. `rain`, `snowfall`, `snow_cover` et `storm` (de 0 à 1) ajoutent la
-pluie et ses flaques, la neige qui tombe, la neige au sol et les éclairs. Détails :
+lampadaires s'allument. `rain`, `snowfall`, `snow_cover`, `storm` et `gusts` (de 0 à 1) ajoutent la
+pluie et ses flaques, la neige qui tombe, la neige au sol, les éclairs et les rafales qui
+couchent l'herbe. Détails :
 [ambiance](docs/ambiance.md#nuit-et-météo). Avant/après : [planche complète](docs/images/weather_before_after.jpg).
 
 ## Textures peintes

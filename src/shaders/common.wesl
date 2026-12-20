@@ -49,7 +49,7 @@ struct Style {
     light: vec4<f32>,
     // night, rain, falling snow, storm
     weather: vec4<f32>,
-    // snow lying, how much the clouds hide the sky
+    // snow lying, how much the clouds hide the sky, gusts
     cover: vec4<f32>,
 }
 
@@ -171,13 +171,37 @@ fn wind_wave(style: Style, world_xz: vec2<f32>, time: f32, away: f32) -> f32 {
     let blowing = smoothstep(0.34, 0.66, gust);
     let far = smoothstep(size * 4.0, size * 20.0, away);
     if (far >= 1.0) {
-        return blowing * 0.7;
+        return max(blowing * 0.7, squall(style, world_xz, time));
     }
     // Stretched across the wind, so waves look like fronts rather than dots. Bent by the gust.
     let q = vec2<f32>(p.x - run / size + gust * 1.6, p.y * 0.45 + wide * 1.2);
     let n = value_noise(q * 2.0) * 0.65 + value_noise(turned(q) * 4.3 + 7.7) * 0.35;
     let wave = smoothstep(0.3, 0.75, n) * mix(0.3, 1.15, blowing);
-    return clamp(mix(wave, blowing * 0.7, far), 0.0, 1.0);
+    return clamp(max(mix(wave, blowing * 0.7, far), squall(style, world_xz, time)), 0.0, 1.0);
+}
+
+// A gust front: a long band across the wind, running twice as fast as the waves, which
+// lays the grass down as it passes. 0 without gusts.
+fn squall(style: Style, world_xz: vec2<f32>, time: f32) -> f32 {
+    let gusts = style.cover.z;
+    if (gusts <= 0.0) {
+        return 0.0;
+    }
+    let direction = style.wind.xy;
+    let size = style.wind_detail.x;
+    let along = (dot(world_xz, direction) - style.wind.w * time * 2.2) / size;
+    let across = dot(world_xz, vec2<f32>(-direction.y, direction.x)) / size;
+    // Ragged along its length, so it never looks ruled.
+    let at = vec2<f32>(along * 0.3 + value_noise(vec2<f32>(across * 0.25, 5.0)) * 1.2, across * 0.06);
+    let band = value_noise(at + 11.3) * 0.75 + value_noise(turned(at) * 3.0 + 2.9) * 0.25;
+    // Stronger gusts are wider, and come more often.
+    let edge = mix(0.76, 0.64, gusts);
+    return smoothstep(edge, edge + 0.08, band) * mix(0.7, 1.0, gusts);
+}
+
+// Grass laid down by a gust shows the pale side of its blades.
+fn gust_sheen(style: Style, color: vec3<f32>, gust: f32) -> vec3<f32> {
+    return mix(color, color * vec3<f32>(1.22, 1.26, 1.12) + vec3<f32>(0.035, 0.045, 0.03), gust * 0.75);
 }
 
 // So that the grids of two noises never line up.

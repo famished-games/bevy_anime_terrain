@@ -2,7 +2,7 @@
 
 import bevy_pbr::render::mesh_view_bindings::{globals, view};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
-import package::shaders::common::{Light, apply_haze, clouded, cloud_shadow, snowed, dapple, decode_normal, far_blur, grass_color, grazing_light, shaded, sun, through_leaf, value_noise};
+import package::shaders::common::{Light, apply_haze, clouded, cloud_shadow, gust_sheen, snowed, squall, dapple, decode_normal, far_blur, grass_color, grazing_light, shaded, sun, through_leaf, value_noise};
 import package::shaders::plant_field::{Field, Plant, CARD, MASKS, OWN, SMOOTH_LEAF, TREE, card_side, card_uv, placed, swayed};
 import package::shaders::inspect::{GRASS, LEAVES, PICTURES, SOLID, inspected};
 @if(TRIANGLES)
@@ -316,7 +316,11 @@ fn shade(in: Varyings, own: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
         color += through_leaf(style, light, color, in.world_position) * sunlit * tip * tip;
     }
     color *= mix(1.0 - style.wind_detail.w, 1.0, tip);
-    color *= 1.0 - in.traits.z * style.wind_detail.z;
+    let gust = squall(style, in.root.xz, globals.time);
+    color *= 1.0 - in.traits.z * style.wind_detail.z * (1.0 - gust);
+    if (layer.habitat.w <= TREE) {
+        color = gust_sheen(style, color, gust * tip);
+    }
 
     if (in.blade.y > 0.25) {
         var petal = own;

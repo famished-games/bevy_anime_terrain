@@ -139,7 +139,12 @@ impl StyleUniform {
                 s.snowfall.clamp(0.0, 1.0),
                 s.storm.clamp(0.0, 1.0),
             ),
-            cover: Vec4::new(s.snow_cover.clamp(0.0, 1.0), s.overcast(), 0.0, 0.0),
+            cover: Vec4::new(
+                s.snow_cover.clamp(0.0, 1.0),
+                s.overcast(),
+                s.gustiness(),
+                0.0,
+            ),
         }
     }
 

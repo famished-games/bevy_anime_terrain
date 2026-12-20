@@ -1553,7 +1553,10 @@ fn weather(ui: &mut Ui, style: &mut AnimeTerrainStyle) {
             slider(ui, "Neige qui tombe", &mut style.snowfall, 0.0..=1.0);
             slider(ui, "Neige au sol", &mut style.snow_cover, 0.0..=1.0)
                 .on_hover_text("Sur ce qui est tourné vers le ciel");
-            slider(ui, "Orage", &mut style.storm, 0.0..=1.0).on_hover_text("Éclairs");
+            slider(ui, "Orage", &mut style.storm, 0.0..=1.0)
+                .on_hover_text("Éclairs, et des rafales");
+            slider(ui, "Rafales", &mut style.gusts, 0.0..=1.0)
+                .on_hover_text("Des coups de vent qui couchent l'herbe en passant");
         });
 }
 

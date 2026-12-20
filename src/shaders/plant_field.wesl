@@ -85,7 +85,10 @@ fn swayed(field: Field, plant: Plant, still: vec3<f32>, height: f32, wave: f32, 
     // Trees are modelled at their real size, the others about one metre tall.
     let tall = max(field.layer.habitat.w, 1.0);
     let up = height / tall;
-    let bend = (wave * field.style.wind.z + flutter) * field.layer.misc.y * up * up;
+    // Gusts lay the grass down, and only shake the trees.
+    let gusts = field.style.cover.z * select(2.6, 0.4, field.layer.habitat.w > TREE);
+    let push = wave * field.style.wind.z * (1.0 + gusts * smoothstep(0.55, 1.0, wave));
+    let bend = (push + flutter) * field.layer.misc.y * up * up;
     var offset = still;
     let wind = field.style.wind.xy;
     let lean = (wind * bend + vec2<f32>(-wind.y, wind.x) * aside * field.layer.misc.y * up * up)
@@ -97,7 +100,7 @@ fn swayed(field: Field, plant: Plant, still: vec3<f32>, height: f32, wave: f32, 
         let turn = plant.luck * 91.0;
         offset += vec3<f32>(cos(turn), 0.0, sin(turn)) * still.y * 0.07 * fract(plant.luck * 17.3);
     }
-    offset.y *= 1.0 - 0.35 * bend * bend;
+    offset.y *= max(1.0 - 0.35 * bend * bend, 0.2);
     return offset;
 }
 

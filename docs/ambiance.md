@@ -86,11 +86,11 @@ votre caméra baisse, puis revient le jour.
 | `rain` | 0 | pluie : ciel gris, sol plus sombre, flaques avec ronds dans l'eau, asphalte mouillé qui reflète le ciel |
 | `snowfall` | 0 | neige qui tombe, autour de la caméra |
 | `snow_cover` | 0 | neige au sol, sur ce qui est tourné vers le ciel : sol, routes, haut des arbres, pointe des herbes |
-| `storm` | 0 | orage : éclairs qui illuminent tout, avec un trait dans le ciel ; les gouttes penchent davantage |
+| `storm` | 0 | orage : éclairs qui illuminent tout, avec un trait dans le ciel, et des rafales (`gusts`) qui couchent l'herbe et penchent la pluie |
 
 Pluie, orage et neige qui tombe couvrent le ciel : les ombres du soleil s'effacent. La neige
 au sol, seule, garde le ciel clair. Dans l'éditeur : **Ambiance > Météo** (Beau temps, Pluie,
-Orage, Neige, puis un curseur par champ). Coût mesuré sur Stelvio : de 2,7 à 2,9 ms par image
+Orage, Neige, puis un curseur par champ, et Rafales). Coût mesuré sur Stelvio : de 2,7 à 2,9 ms par image
 quel que soit le temps, contre 2,8 ms par beau temps.
 
 ## Ombres dessinées
@@ -114,6 +114,9 @@ quel que soit le temps, contre 2,8 ms par beau temps.
 | `wind_wavelength` | 11 | longueur d'une vague, en mètres |
 | `wind_flutter` | 0,07 | petit tremblement rapide de chaque touffe |
 | `wind_shade` | 0,22 | assombrissement de l'herbe au passage d'une vague |
+| `gusts` | 0 | rafales : de longues bandes de vent qui traversent les champs deux fois plus vite que les vagues et couchent l'herbe, qui montre alors le dessous clair de ses brins. Les arbres ne font que bouger un peu plus. `storm` en amène aussi |
+
+![rafales](images/gusts.gif)
 
 ## Ciel, brume et lointain
 

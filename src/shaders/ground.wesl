@@ -1,6 +1,6 @@
 import bevy_pbr::render::forward_io::VertexOutput;
 import bevy_pbr::render::mesh_view_bindings::{globals, view};
-import package::shaders::common::{Light, Style, air, apply_haze, cel, clouded, cloud_shadow, puddle, puddles, snowed, decode_normal, dirt_color, beneath, dapple, far_blur, grass_color, grazing_light, meadow, shaded, sun, turned, value_noise, wind_wave};
+import package::shaders::common::{Light, Style, air, apply_haze, cel, clouded, cloud_shadow, puddle, puddles, snowed, decode_normal, dirt_color, beneath, dapple, far_blur, grass_color, grazing_light, meadow, shaded, sun, turned, value_noise, wind_wave, gust_sheen, squall};
 import package::shaders::inspect::{GROUND, inspected};
 @if(TRIANGLES)
 import package::shaders::inspect::{edge_at, with_triangles};
@@ -242,7 +242,9 @@ fn fragment(
     meadow_light.shade = vec3<f32>(dapple(position.xz, away));
     var grass = grass_color(style, meadow_light, ((strokes.a - 0.5) * 1.2 + (strokes.r - 0.5) * 0.5) * calm,
         clamp(meadow(map.g, position.xz, away) + (strokes.r - 0.5) * 0.3, 0.0, 1.0))
-        * (1.0 - style.wind_detail.w) * (1.0 - wave * style.wind_detail.z);
+        * (1.0 - style.wind_detail.w);
+    let gust = squall(style, position.xz, globals.time);
+    grass = gust_sheen(style, grass * (1.0 - wave * style.wind_detail.z * (1.0 - gust)), gust * 0.8);
     // Trees too far to be more than a colour.
     grass = mix(grass, style.grass_shadow.rgb * light.tint * mix(0.62, 1.15, strokes.a * light.shadow), woods * 0.8);
     // Further than the flowers are drawn, the ground takes their colour.
