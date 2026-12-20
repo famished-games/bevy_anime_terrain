@@ -1,6 +1,6 @@
 import bevy_pbr::render::forward_io::{Vertex, decompress_vertex};
 import bevy_pbr::render::mesh_view_bindings::{globals, lights, view};
-import package::shaders::common::{Style, air, beneath};
+import package::shaders::common::{Style, air, beneath, hash, lightning_at, value_noise, weathered};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> style: Style;
 // See art.rs.
@@ -45,7 +45,11 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     }
     let haze = air(style, way);
     // The evening reddens the blue overhead.
-    let zenith = style.sky.rgb * mix(vec3<f32>(1.0), vec3<f32>(2.1, 1.02, 0.9), style.light.x);
+    let night = style.weather.x;
+    let overcast = style.cover.y;
+    var zenith = style.sky.rgb * mix(vec3<f32>(1.0), vec3<f32>(2.1, 1.02, 0.9), style.light.x);
+    zenith = mix(zenith, vec3<f32>(dot(haze, vec3<f32>(0.3, 0.59, 0.11)) * 0.85), overcast * 0.8);
+    zenith = mix(zenith, vec3<f32>(0.008, 0.015, 0.045), night);
 
     // The seam is behind a jump of the angle: the derivatives are taken before it.
     let turn = atan2(way.x, -way.z) / 6.2831853;
@@ -89,11 +93,37 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     let facing = max(dot(way, to_sun), 0.0);
     color += tint * (pow(facing, 6.0) * 0.07 + pow(facing, 60.0) * 0.16);
     // The sun itself is brighter than white: that is where rays.wesl finds it.
-    let warmth = style.light.w;
+    let warmth = style.light.w * (1.0 - night) * (1.0 - overcast);
     color += tint * (pow(facing, 900.0) * 0.7 + smoothstep(0.99955, 0.9997, facing) * 1.5) * warmth;
+    // At night, the light is the moon's: a large pale disk, and stars.
+    let moonish = smoothstep(0.3, 0.6, night) * (1.0 - overcast * 0.85);
+    if (moonish > 0.0) {
+        // Clouds hide them, even where their edge is still soft.
+        let clear = 1.0 - smoothstep(0.02, 0.3, cloud.a) * f32(height < 1.0);
+        let sky_up = smoothstep(0.02, 0.25, way.y) * (1.0 - overcast) * clear;
+        let q = way.xz / (1.0 + max(way.y, 0.0)) * 150.0;
+        let cell = floor(q);
+        let h = hash(cell);
+        let spot = vec2<f32>(hash(cell + 0.37), hash(cell + 0.71)) * 0.6 + 0.2;
+        let d = length(q - cell - spot);
+        let twinkle = 0.65 + 0.35 * sin(globals.time * (2.0 + h * 3.0) + h * 40.0);
+        let size = mix(0.07, 0.16, smoothstep(0.985, 1.0, h));
+        let star = smoothstep(size, size * 0.3, d) * step(0.95, h) * twinkle;
+        color += vec3<f32>(0.85, 0.9, 1.0) * star * sky_up * night * 1.2;
+        let disk = smoothstep(0.99978, 0.99984, facing);
+        // Grey seas on the disk, as seen with the naked eye.
+        let side = normalize(cross(to_sun, vec3<f32>(0.0, 1.0, 0.0)));
+        let on = vec2<f32>(dot(way, side), dot(way, cross(side, to_sun))) * 55.0;
+        let seas = smoothstep(0.45, 0.6, value_noise(on * 3.0 + 4.0) * 0.6 + value_noise(on * 7.0) * 0.4);
+        let moon = vec3<f32>(0.95, 0.94, 0.86) * mix(0.95, 0.68, seas);
+        color += vec3<f32>(0.45, 0.52, 0.72) * (pow(facing, 2000.0) * 0.14 + pow(facing, 200.0) * 0.05) * moonish;
+        color = mix(color, moon, disk * moonish);
+    }
     let amount = style.sky.a;
     let thin = smoothstep(0.5, 0.72, veil.b * 0.65 + wisps.r * 0.35 + (amount - 0.5) * 0.3);
-    color = mix(color, mix(haze, vec3<f32>(1.0), 0.75), thin * 0.42 * smoothstep(0.1, 0.45, up) * smoothstep(0.0, 0.15, amount));
+    // At night, only a faint grey: they would show far more than by day.
+    let veil_color = mix(mix(haze, vec3<f32>(1.0), 0.75), haze * 1.25, night);
+    color = mix(color, veil_color, thin * mix(0.42, 0.25, night) * smoothstep(0.1, 0.45, up) * smoothstep(0.0, 0.15, amount));
 
     if (cloud.a > 0.004 && height < 1.0 && way.y > -0.02) {
         let shape = cloud.rgb / cloud.a;
@@ -112,8 +142,28 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         body += tint * (pow(facing, 14.0) * (1.0 - smoothstep(0.3, 0.95, cloud.a)) * 0.5 * warmth);
         // The sky between us and the farthest ones.
         body = mix(body * mix(vec3<f32>(1.0), tint, 0.75), haze, smoothstep(0.28, 0.0, height) * 0.75);
+        // Grey under the rain, dark blue with silver edges at night.
+        body = mix(body, vec3<f32>(dot(body, vec3<f32>(0.3, 0.59, 0.11))) * 0.82, overcast * 0.6);
+        body = mix(body, body * vec3<f32>(0.14, 0.18, 0.3) + vec3<f32>(0.25, 0.28, 0.36) * smoothstep(0.4, 0.6, light) * 0.35, night);
         let there = smoothstep(shape.z - 0.04, shape.z + 0.04, amount * 1.1 - 0.05);
         color = mix(color, body, smoothstep(0.25, 0.75, cloud.a) * there);
+    }
+    // A low grey ceiling, in wide bands, when it rains or snows.
+    if (overcast > 0.0) {
+        let bands = veil.b * 0.55 + wisps.r * 0.45;
+        let deck = haze * mix(0.8, 1.05, smoothstep(0.35, 0.65, bands)) * (1.0 - style.weather.w * 0.3);
+        color = mix(color, deck, overcast * 0.9 * smoothstep(-0.02, 0.1, way.y));
+    }
+    // Lightning: the whole sky, and a bolt somewhere around.
+    let strike = lightning_at(style);
+    if (strike.y > 0.01) {
+        let around = fract(turn - hash(vec2<f32>(strike.x, 4.2)) + 0.5) - 0.5;
+        let h = way.y;
+        let jag = (value_noise(vec2<f32>(h * 38.0, strike.x * 7.0)) - 0.5) * 0.012
+            + (value_noise(vec2<f32>(h * 7.0, strike.x * 3.0 + 1.0)) - 0.5) * 0.03;
+        let width = max(fwidth(around), 0.0004) * 1.5;
+        let bolt = smoothstep(width, 0.0, abs(around - jag)) * step(0.0, h) * smoothstep(0.42, 0.3, h);
+        color = mix(color, vec3<f32>(1.5, 1.5, 1.7), bolt * strike.y);
     }
     // Under the horizon, what the haze hides.
     color = mix(haze, color, smoothstep(-0.005, 0.03, way.y));
@@ -133,7 +183,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         let white = mix(style.snow_shadow.rgb, style.snow.rgb, lit);
         let matter = shape.g + (grain.b - 0.5) * 0.05;
         var body = mix(plants, stone, smoothstep(0.2, 0.3, matter));
-        body = mix(body, white, smoothstep(0.7, 0.8, matter)) * mix(vec3<f32>(1.0), tint, 0.5);
+        body = weathered(style, mix(body, white, smoothstep(0.7, 0.8, matter)) * mix(vec3<f32>(1.0), tint, 0.5));
         // Against the sun, the sides still differ a little.
         body *= mix(mix(0.7, 1.12, smoothstep(-0.12, 0.12, lean)), 1.0, lit);
         // The air before it takes the blue of the sky, then the colour of the haze.

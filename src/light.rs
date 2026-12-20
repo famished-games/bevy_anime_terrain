@@ -3,6 +3,7 @@
 
 use bevy::{
     core_pipeline::fullscreen_material::{FullscreenMaterial, FullscreenMaterialPlugin},
+    platform::collections::HashMap,
     post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
     prelude::*,
     render::{RenderApp, extract_component::ExtractComponent, render_resource::ShaderType},
@@ -12,6 +13,10 @@ use bevy::{
 use crate::{AnimeTerrainStyle, TerrainView};
 
 const RAYS_SHADER: &str = "embedded://bevy_anime_terrain/shaders/rays.wesl";
+/// Below this height of the sun, in degrees, the moon lights the scene.
+const MOONRISE: f32 = -3.0;
+/// How high the moon stands, in degrees.
+const MOON_HEIGHT: f32 = 38.0;
 
 /// On the `DirectionalLight` of the scene: the style of the terrain then places it and
 /// colours it. See [`AnimeTerrainStyle::sun`].
@@ -37,24 +42,55 @@ impl FullscreenMaterial for StyledView {
 }
 
 impl AnimeTerrainStyle {
-    /// How the sun is turned, for a `DirectionalLight`.
+    /// How the light is turned, for a `DirectionalLight`: the sun, or at night the moon.
     pub fn sun_rotation(&self) -> Quat {
-        let [around, height] = self.sun.to_array().map(f32::to_radians);
+        let [around, height] = if self.moon_up() {
+            [self.sun.x + 180.0, MOON_HEIGHT]
+        } else {
+            [self.sun.x, self.sun.y.max(1.5)]
+        }
+        .map(f32::to_radians);
         Quat::from_euler(EulerRot::YXZ, around, -height, 0.0)
     }
 
-    /// 0 for a high sun, 1 when it is about to set.
-    pub(crate) fn lowness(&self) -> f32 {
-        let t = ((42.0 - self.sun.y) / 34.0).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t) * self.warmth.clamp(0.0, 1.0)
+    /// Whether the moon has taken the place of the sun.
+    pub fn moon_up(&self) -> bool {
+        self.sun.y < MOONRISE
     }
 
-    /// White at noon, golden then orange in the evening.
+    /// 0 in the day, 1 at night, in between at dusk.
+    pub fn night(&self) -> f32 {
+        let t = ((2.0 - self.sun.y) / 12.0).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// How much of the sky the clouds hide, from 0 to 1.
+    pub fn overcast(&self) -> f32 {
+        let wet = |v: f32| v.clamp(0.0, 1.0);
+        wet(self.rain)
+            .max(wet(self.storm))
+            .max(wet(self.snowfall) * 0.85)
+            * 0.92
+    }
+
+    /// 0 for a high sun, 1 when it is about to set. The evening fades into the night.
+    pub(crate) fn lowness(&self) -> f32 {
+        let t = ((42.0 - self.sun.y) / 34.0).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t) * self.warmth.clamp(0.0, 1.0) * (1.0 - self.night())
+    }
+
+    /// White at noon, golden then orange in the evening, pale blue under the moon. Dimmer
+    /// at night, for the meshes lit as usual: the terrain only takes its colour.
     pub fn sun_color(&self) -> Color {
+        if self.moon_up() {
+            return Color::linear_rgb(0.62 * 0.3, 0.72 * 0.3, 0.3);
+        }
         let noon = Vec3::ONE.lerp(Vec3::new(1.0, 0.96, 0.86), self.warmth.clamp(0.0, 1.0));
-        let low = self.lowness();
+        let t = ((42.0 - self.sun.y) / 34.0).clamp(0.0, 1.0);
+        let low = t * t * (3.0 - 2.0 * t) * self.warmth.clamp(0.0, 1.0);
         let golden = noon.lerp(Vec3::new(1.0, 0.80, 0.50), (low * 1.6).min(1.0));
         let color = golden.lerp(Vec3::new(1.0, 0.62, 0.36), (low * 2.0 - 1.0).max(0.0));
+        let color = color * (1.0 - self.night() * 0.6);
         Color::linear_rgb(color.x, color.y, color.z)
     }
 }
@@ -85,23 +121,42 @@ fn place_sun(
     }
 }
 
+/// What `light_views` sets on each camera.
+type LitView<'a> = (
+    Entity,
+    &'a Camera,
+    &'a GlobalTransform,
+    &'a Projection,
+    &'a mut StyledView,
+    &'a mut Bloom,
+    Option<&'a mut AmbientLight>,
+);
+
 fn light_views(
     styles: Query<&AnimeTerrainStyle>,
     suns: Query<(&GlobalTransform, &DirectionalLight)>,
     shown: Res<TerrainView>,
-    mut views: Query<(
-        &Camera,
-        &GlobalTransform,
-        &Projection,
-        &mut StyledView,
-        &mut Bloom,
-    )>,
+    mut views: Query<LitView>,
+    // The brightness given by the game, then the one set here.
+    mut ambient: Local<HashMap<Entity, (f32, f32)>>,
 ) {
     let Some(style) = styles.iter().next() else {
         return;
     };
     let sun = suns.iter().next();
-    for (camera, transform, projection, mut view, mut bloom) in &mut views {
+    for (entity, camera, transform, projection, mut view, mut bloom, light) in &mut views {
+        // Meshes lit as usual get darker at night, and under the clouds.
+        if let Some(mut light) = light {
+            let (given, set) = ambient.entry(entity).or_insert((light.brightness, -1.0));
+            if light.brightness != *set {
+                *given = light.brightness;
+            }
+            let dim = (1.0 - style.night() * 0.85) * (1.0 - style.overcast() * 0.3);
+            *set = *given * dim;
+            if light.brightness != *set {
+                light.brightness = *set;
+            }
+        }
         // The other views are there to be read.
         let painted = f32::from(matches!(
             *shown,
@@ -133,7 +188,15 @@ fn light_views(
             // They fade as the sun leaves the screen.
             let out = at.truncate().abs().max_element();
             let there = 1.0 - ((out - 1.0) / 0.6).clamp(0.0, 1.0);
-            let strength = style.rays.clamp(0.0, 1.0) * painted * there * f32::from(facing > 0.0);
+            // Rays are for the sun: under the moon, they would only be streaks.
+            let moon = if style.moon_up() { 0.0 } else { 1.0 };
+            let clear = 1.0 - style.overcast();
+            let strength = style.rays.clamp(0.0, 1.0)
+                * painted
+                * there
+                * f32::from(facing > 0.0)
+                * moon
+                * clear;
             let uv = Vec2::new(at.x * 0.5 + 0.5, 0.5 - at.y * 0.5);
             Some((
                 uv.extend(strength).extend(size.x / size.y.max(1.0)),
@@ -179,6 +242,43 @@ mod tests {
             let ray = style.sun_rotation() * Vec3::NEG_Z;
             assert!((ray.y + height.to_radians().sin()).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn the_moon_rises_at_night() {
+        let at = |height: f32| AnimeTerrainStyle {
+            sun: Vec2::new(-60.0, height),
+            ..default()
+        };
+        // Day, dusk, then night.
+        assert_eq!(at(30.0).night(), 0.0);
+        assert!(at(-2.0).night() > 0.0 && at(-2.0).night() < 1.0);
+        assert_eq!(at(-20.0).night(), 1.0);
+        assert!(!at(-2.0).moon_up() && at(-20.0).moon_up());
+        // From the other side of the sky, and still shining down.
+        let sun = at(10.0).sun_rotation() * Vec3::NEG_Z;
+        let moon = at(-20.0).sun_rotation() * Vec3::NEG_Z;
+        assert!(moon.y < -0.5);
+        assert!(sun.xz().dot(moon.xz()) < 0.0);
+        // A pale blue light.
+        let color = at(-20.0).sun_color().to_linear();
+        assert!(color.blue > color.red);
+    }
+
+    #[test]
+    fn the_rain_covers_the_sky() {
+        assert_eq!(AnimeTerrainStyle::default().overcast(), 0.0);
+        let rain = AnimeTerrainStyle {
+            rain: 1.0,
+            ..default()
+        };
+        assert!(rain.overcast() > 0.8);
+        let snow = AnimeTerrainStyle {
+            snow_cover: 1.0,
+            ..default()
+        };
+        // Snow lying on the ground leaves the sky clear.
+        assert_eq!(snow.overcast(), 0.0);
     }
 
     #[test]

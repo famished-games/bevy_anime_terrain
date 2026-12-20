@@ -1477,11 +1477,21 @@ pub fn shadows(ui: &mut Ui, layer: &mut ScatterLayer) {
 }
 
 /// Height of the sun, in degrees.
-const MOMENTS: [(&str, f32); 4] = [
+const MOMENTS: [(&str, f32); 6] = [
     ("Midi", 62.0),
     ("Après-midi", 42.0),
     ("Heure dorée", 17.0),
     ("Couchant", 7.0),
+    ("Crépuscule", -2.0),
+    ("Nuit", -20.0),
+];
+
+/// Name, then rain, falling snow, snow lying and storm.
+const WEATHERS: [(&str, [f32; 4]); 4] = [
+    ("Beau temps", [0.0, 0.0, 0.0, 0.0]),
+    ("Pluie", [0.7, 0.0, 0.0, 0.0]),
+    ("Orage", [1.0, 0.0, 0.0, 0.8]),
+    ("Neige", [0.0, 0.6, 0.8, 0.0]),
 ];
 
 fn light(ui: &mut Ui, style: &mut AnimeTerrainStyle) {
@@ -1496,7 +1506,8 @@ fn light(ui: &mut Ui, style: &mut AnimeTerrainStyle) {
                 }
             });
             slider(ui, "Direction", &mut style.sun.x, -180.0..=180.0);
-            slider(ui, "Hauteur du soleil", &mut style.sun.y, 5.0..=90.0);
+            slider(ui, "Hauteur du soleil", &mut style.sun.y, -30.0..=90.0)
+                .on_hover_text("Sous 0, la nuit tombe et la lune se lève");
             slider(ui, "Chaleur", &mut style.warmth, 0.0..=1.0)
                 .on_hover_text("À quel point la lumière devient dorée quand le soleil descend");
             slider(
@@ -1519,6 +1530,33 @@ fn light(ui: &mut Ui, style: &mut AnimeTerrainStyle) {
         });
 }
 
+fn weather(ui: &mut Ui, style: &mut AnimeTerrainStyle) {
+    egui::CollapsingHeader::new("Météo")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (name, [rain, snowfall, snow_cover, storm]) in WEATHERS {
+                    let now = [style.rain, style.snowfall, style.snow_cover, style.storm];
+                    if ui
+                        .selectable_label(now == [rain, snowfall, snow_cover, storm], name)
+                        .clicked()
+                    {
+                        style.rain = rain;
+                        style.snowfall = snowfall;
+                        style.snow_cover = snow_cover;
+                        style.storm = storm;
+                    }
+                }
+            });
+            slider(ui, "Pluie", &mut style.rain, 0.0..=1.0)
+                .on_hover_text("Le ciel se couvre et le sol se mouille");
+            slider(ui, "Neige qui tombe", &mut style.snowfall, 0.0..=1.0);
+            slider(ui, "Neige au sol", &mut style.snow_cover, 0.0..=1.0)
+                .on_hover_text("Sur ce qui est tourné vers le ciel");
+            slider(ui, "Orage", &mut style.storm, 0.0..=1.0).on_hover_text("Éclairs");
+        });
+}
+
 fn ambience(ui: &mut Ui, style: &mut AnimeTerrainStyle) {
     ui.horizontal_wrapped(|ui| {
         for (name, make) in STYLES {
@@ -1532,6 +1570,7 @@ fn ambience(ui: &mut Ui, style: &mut AnimeTerrainStyle) {
         }
     });
     light(ui, style);
+    weather(ui, style);
     let mut end = style.haze_range.y;
     if wide(ui, "Distance de vue", &mut end, 50.0..=4000.0)
         .on_hover_text("Le premier réglage à baisser si le jeu rame")

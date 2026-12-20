@@ -67,7 +67,10 @@ Dans votre jeu : changez la ressource `TerrainView`.
 
 **Lumière.** Dans Ambiance > Lumière : « Midi », « Après-midi », « Heure dorée » ou
 « Couchant » en un clic, puis la direction, la chaleur, le ciel dans les ombres, le soleil à
-travers l'herbe, le halo et les rayons. Tout est enregistré avec la carte. Détail de chaque
+travers l'herbe, le halo et les rayons. « Crépuscule » et « Nuit » font passer le soleil sous
+l'horizon : la lune se lève et les lampadaires s'allument. Dans Ambiance > Météo : « Beau
+temps », « Pluie », « Orage », « Neige », puis la pluie, la neige qui tombe, la neige au sol
+et l'orage, chacun de 0 à 1. Tout est enregistré avec la carte. Détail de chaque
 réglage : [ambiance](ambiance.md).
 
 **Rien n'est figé.** Une carte est une recette, appliquée toujours dans le même ordre :

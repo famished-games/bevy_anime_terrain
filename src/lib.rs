@@ -41,6 +41,7 @@ mod style;
 mod surroundings;
 mod trees;
 mod upload;
+mod weather;
 
 use std::{fmt, sync::Arc};
 
@@ -92,6 +93,7 @@ impl Plugin for AnimeTerrainPlugin {
         embedded_asset!(app, "shaders/plant_shadow.wesl");
         embedded_asset!(app, "shaders/sky.wesl");
         embedded_asset!(app, "shaders/rays.wesl");
+        embedded_asset!(app, "shaders/fall.wesl");
         embedded_asset!(app, "meshes/grass.glb");
         embedded_asset!(app, "meshes/grass_far.glb");
         embedded_asset!(app, "meshes/flower.glb");
@@ -113,6 +115,7 @@ impl Plugin for AnimeTerrainPlugin {
             MaterialPlugin::<GroundMaterial>::default(),
             MaterialPlugin::<RoadMaterial>::default(),
             MaterialPlugin::<sky::SkyMaterial>::default(),
+            MaterialPlugin::<weather::FallMaterial>::default(),
             MaterialPlugin::<inspect::InspectMaterial>::default(),
             cull::plugin,
             light::plugin,

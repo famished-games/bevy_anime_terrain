@@ -2,7 +2,7 @@
 
 import bevy_pbr::render::mesh_view_bindings::{globals, view};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
-import package::shaders::common::{Light, apply_haze, cloud_shadow, dapple, decode_normal, far_blur, grass_color, grazing_light, shaded, sun, through_leaf, value_noise};
+import package::shaders::common::{Light, apply_haze, clouded, cloud_shadow, snowed, dapple, decode_normal, far_blur, grass_color, grazing_light, shaded, sun, through_leaf, value_noise};
 import package::shaders::plant_field::{Field, Plant, CARD, MASKS, OWN, SMOOTH_LEAF, TREE, card_side, card_uv, placed, swayed};
 import package::shaders::inspect::{GRASS, LEAVES, PICTURES, SOLID, inspected};
 @if(TRIANGLES)
@@ -254,7 +254,7 @@ fn foliage(in: Varyings, plain: vec3<f32>, tone: f32, normal: vec3<f32>, opacity
     let petal = plain * in.mood;
     // Out of its own shadow, but not of that of the others.
     var light = sun(normal, in.world_position, in.clip.xy, in.root.w);
-    let lit = smoothstep(0.25, 0.75, light.shadow * in.traits.w);
+    let lit = smoothstep(0.25, 0.75, light.shadow * in.traits.w) * clouded(field.style);
     let v = dot(normal, light.direction) * 0.5 + 0.5 + (tone - 0.5) * 0.6 + (in.traits.x - 0.5) * 0.05;
     let sky = mix(0.82, 1.12, smoothstep(-0.5, 0.7, normal.y));
     // Teal in the shade, deeper in the hollows, with the top of each bunch still drawn.
@@ -269,6 +269,7 @@ fn foliage(in: Varyings, plain: vec3<f32>, tone: f32, normal: vec3<f32>, opacity
     // The thin edges of the crown let more of it through than its heart.
     color += through_leaf(field.style, light, petal, in.world_position) * lit * (0.35 + 0.65 * tone);
     color *= (1.0 - in.traits.z * field.style.wind_detail.z * 0.3);
+    color = snowed(field.style, light, color, normal, tone);
     return vec4<f32>(seen_as(in, apply_haze(field.style, color, in.world_position), normal, light), opacity);
 }
 
@@ -309,7 +310,7 @@ fn shade(in: Varyings, own: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
         light.shade = in.mood * mix(vec3<f32>(0.9), vec3<f32>(1.3, 1.34, 1.3), open * open);
     }
     var color = grass_color(style, light, jitter, in.traits.y);
-    let sunlit = smoothstep(0.25, 0.75, light.shadow);
+    let sunlit = smoothstep(0.25, 0.75, light.shadow) * clouded(style);
     let tip = clamp(in.blade.x, 0.0, 1.0);
     if (layer.misc.w < 0.5) {
         color += through_leaf(style, light, color, in.world_position) * sunlit * tip * tip;
@@ -319,7 +320,7 @@ fn shade(in: Varyings, own: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
 
     if (in.blade.y > 0.25) {
         var petal = own;
-        var lit = smoothstep(0.25, 0.75, light.shadow);
+        var lit = smoothstep(0.25, 0.75, light.shadow) * clouded(style);
         // The same cel edge as the grass below, so a sea of flowers has waves too.
         let soft = max(style.cel.z, 0.001);
         let v = light.value + (random - 0.5) * style.cel.w;
@@ -339,5 +340,8 @@ fn shade(in: Varyings, own: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
     }
     // Blades of grass are lit as the ground below.
     let own_normal = select(normalize(in.normal), normal, in.blade.y > 0.25);
+    // Snow settles on the tips of the blades, and on top of the rest.
+    let bearing = select(vec3<f32>(0.0, mix(0.78, 1.0, tip), 0.0), own_normal, layer.misc.w > 0.5);
+    color = snowed(style, light, color, bearing, random);
     return vec4<f32>(seen_as(in, apply_haze(style, color, in.world_position), own_normal, light), 1.0);
 }

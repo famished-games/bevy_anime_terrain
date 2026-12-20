@@ -62,6 +62,33 @@ fn soir(time: Res<Time>, mut styles: Query<&mut AnimeTerrainStyle>) {
 }
 ```
 
+## Nuit et météo
+
+| | |
+|---|---|
+| ![crépuscule](images/weather_dusk.jpg)<br>Crépuscule, `sun.y` = −2 | ![nuit](images/weather_night.jpg)<br>Nuit, `sun.y` = −20 |
+| ![lune](images/weather_moon.jpg)<br>La lune et les étoiles | ![lampadaires](images/weather_lamps.jpg)<br>Lampadaires allumés |
+| ![pluie](images/weather_rain.jpg)<br>`rain` = 0,8 | ![orage](images/weather_storm.jpg)<br>`rain` = 1, `storm` = 1 |
+| ![neige](images/weather_snow.jpg)<br>`snowfall` = 0,7, `snow_cover` = 0,9 | ![nuit de neige](images/weather_night_snow.jpg)<br>La même, de nuit |
+
+**La nuit** tombe quand `sun.y` passe sous 0. Tout bleuit et s'assombrit. Sous −3°, la
+lune se lève à l'opposé du soleil : la lumière vient alors d'elle (à 38° de haut), et le ciel
+se couvre d'étoiles. Les lampadaires des routes (`lamp_spacing`) s'allument et éclairent
+l'asphalte sous eux. Les objets (glb) s'assombrissent eux aussi : la lumière ambiante de
+votre caméra baisse, puis revient le jour.
+
+| Champ | Au départ | Effet |
+|---|---|---|
+| `rain` | 0 | pluie : ciel gris, sol plus sombre, flaques avec ronds dans l'eau, asphalte mouillé qui reflète le ciel |
+| `snowfall` | 0 | neige qui tombe, autour de la caméra |
+| `snow_cover` | 0 | neige au sol, sur ce qui est tourné vers le ciel : sol, routes, haut des arbres, pointe des herbes |
+| `storm` | 0 | orage : éclairs qui illuminent tout, avec un trait dans le ciel ; les gouttes penchent davantage |
+
+Pluie, orage et neige qui tombe couvrent le ciel : les ombres du soleil s'effacent. La neige
+au sol, seule, garde le ciel clair. Dans l'éditeur : **Ambiance > Météo** (Beau temps, Pluie,
+Orage, Neige, puis un curseur par champ). Coût mesuré sur Stelvio : de 2,7 à 2,9 ms par image
+quel que soit le temps, contre 2,8 ms par beau temps.
+
 ## Ombres dessinées
 
 | Champ | Au départ | Effet |

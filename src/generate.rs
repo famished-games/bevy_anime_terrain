@@ -9,7 +9,7 @@ use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::NoFrustumCulling,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
-    light::NotShadowCaster,
+    light::{NotShadowCaster, NotShadowReceiver},
     math::URect,
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
@@ -31,6 +31,7 @@ use crate::{
     sky::{self, SkyMaterial},
     surroundings::{self, Surroundings},
     upload::{MapUpdate, MapUpdates},
+    weather::{self, Fall, FallMaterial},
 };
 
 /// The terrain must be built, as soon as the assets it refers to are loaded.
@@ -316,6 +317,7 @@ pub(crate) fn finish_builds(
     mut ground_materials: ResMut<Assets<GroundMaterial>>,
     mut road_materials: ResMut<Assets<RoadMaterial>>,
     mut sky_materials: ResMut<Assets<SkyMaterial>>,
+    mut fall_materials: ResMut<Assets<FallMaterial>>,
     art: Res<TerrainArt>,
     view: Res<TerrainView>,
     mut updates: ResMut<MapUpdates>,
@@ -383,6 +385,22 @@ pub(crate) fn finish_builds(
                     NoFrustumCulling,
                     NotShadowCaster,
                 ));
+                let drops = meshes.add(weather::mesh());
+                for fall in Fall::ALL {
+                    parent.spawn((
+                        Generated,
+                        fall,
+                        Mesh3d(drops.clone()),
+                        MeshMaterial3d(fall_materials.add(FallMaterial {
+                            style: StyleUniform::new(style, &data, *view),
+                            fall: fall.uniform(style),
+                        })),
+                        fall.visibility(style),
+                        NoFrustumCulling,
+                        NotShadowCaster,
+                        NotShadowReceiver,
+                    ));
+                }
                 if let Some(mesh) = surroundings {
                     parent.spawn((
                         Generated,
@@ -673,6 +691,11 @@ pub(crate) fn apply_style(
         &Children,
     )>,
     mut around: Query<&mut Visibility, With<Surroundings>>,
+    mut falls: Query<
+        (&mut Visibility, &Fall, &MeshMaterial3d<FallMaterial>),
+        Without<Surroundings>,
+    >,
+    mut fall_materials: ResMut<Assets<FallMaterial>>,
     view: Res<TerrainView>,
     mut ground_materials: ResMut<Assets<GroundMaterial>>,
     mut road_materials: ResMut<Assets<RoadMaterial>>,
@@ -690,6 +713,15 @@ pub(crate) fn apply_style(
             }
         }
         let uniform = StyleUniform::new(&style, data, *view);
+        for child in children {
+            if let Ok((mut visibility, fall, material)) = falls.get_mut(*child) {
+                *visibility = fall.visibility(&style);
+                if let Some(mut material) = fall_materials.get_mut(&material.0) {
+                    material.style = uniform.clone();
+                    material.fall = fall.uniform(&style);
+                }
+            }
+        }
         if let Some(mut material) = ground_materials.get_mut(&assets.ground) {
             material.style = uniform.clone();
         }

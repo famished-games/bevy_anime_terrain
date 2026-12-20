@@ -31,6 +31,8 @@ pub(crate) struct RoadUniform {
     shape: Vec4,
     /// Edge lines, crosswalks, side of the traffic.
     options: Vec4,
+    /// Space between the lamps, and how far from the middle their light falls.
+    lamps: Vec4,
 }
 
 impl RoadUniform {
@@ -52,6 +54,13 @@ impl RoadUniform {
                 f32::from(profile.edge_lines),
                 f32::from(profile.crosswalks),
                 if drive_on_left { -1.0 } else { 1.0 },
+                0.0,
+            ),
+            lamps: Vec4::new(
+                profile.lamp_spacing,
+                // As in `lamps`.
+                profile.half_width() + if profile.sidewalk > 0.0 { 0.45 } else { 1.0 } - 1.9,
+                0.0,
                 0.0,
             ),
         }

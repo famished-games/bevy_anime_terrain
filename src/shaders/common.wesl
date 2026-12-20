@@ -1,6 +1,6 @@
 // Shared by the ground and the plants, so both always get the same colours.
 
-import bevy_pbr::render::mesh_view_bindings::{lights, view};
+import bevy_pbr::render::mesh_view_bindings::{globals, lights, view};
 import bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT;
 import bevy_pbr::render::shadows::fetch_directional_shadow;
 
@@ -47,6 +47,89 @@ struct Style {
     horizon: vec4<f32>,
     // how low the sun is, light of the sky in the shadows, sun through the leaves, warmth
     light: vec4<f32>,
+    // night, rain, falling snow, storm
+    weather: vec4<f32>,
+    // snow lying, how much the clouds hide the sky
+    cover: vec4<f32>,
+}
+
+// Which flash of lightning it is, and how bright it is now: 0 most of the time.
+fn lightning_at(style: Style) -> vec2<f32> {
+    let storm = style.weather.w;
+    if (storm <= 0.0) {
+        return vec2<f32>(0.0);
+    }
+    let period = mix(13.0, 4.5, storm);
+    let k = floor(globals.time / period);
+    let start = (k + hash(vec2<f32>(k, 3.7)) * 0.75) * period;
+    let dt = globals.time - start;
+    if (dt < 0.0 || dt > 1.2) {
+        return vec2<f32>(k, 0.0);
+    }
+    // A strike, then another one just after.
+    let first = exp(-dt * 13.0);
+    let second = select(0.0, exp(-(dt - 0.24) * 9.0) * 0.85, dt > 0.24);
+    let happens = step(hash(vec2<f32>(k, 9.1)), 0.35 + storm * 0.65);
+    return vec2<f32>(k, clamp(first + second, 0.0, 1.0) * happens);
+}
+
+// What the direct light of the sun is worth under the clouds.
+fn clouded(style: Style) -> f32 {
+    return 1.0 - style.cover.y * 0.8;
+}
+
+// Night, grey weather and lightning, over any colour of the scene.
+fn weathered(style: Style, color: vec3<f32>) -> vec3<f32> {
+    let grey = dot(color, vec3<f32>(0.3, 0.59, 0.11));
+    let overcast = style.cover.y;
+    var c = mix(color, vec3<f32>(grey) * vec3<f32>(0.94, 0.98, 1.04), overcast * 0.3) * (1.0 - overcast * 0.18);
+    // Under the moon: blue, and fewer colours.
+    c = mix(c, mix(c, vec3<f32>(grey), 0.4) * vec3<f32>(0.22, 0.29, 0.48), style.weather.x);
+    let flash = lightning_at(style).y;
+    return c + (c * 1.6 + vec3<f32>(0.04, 0.05, 0.08)) * flash * 0.6;
+}
+
+// Snow lying on what faces the sky, all the more as there is more of it. `spots` makes
+// its border ragged.
+fn snowed(style: Style, light: Light, color: vec3<f32>, normal: vec3<f32>, spots: f32) -> vec3<f32> {
+    let amount = style.cover.x;
+    if (amount <= 0.0) {
+        return color;
+    }
+    let lying = smoothstep(0.4, 0.5, amount + (normal.y - 1.0) * 1.6 + (spots - 0.5) * 0.32);
+    let white = cel(style, light, (spots - 0.5) * 0.4, style.snow.rgb, style.snow_shadow.rgb, vec3<f32>(1.0));
+    return mix(color, white, lying);
+}
+
+// What a wet, flat surface reflects of the air.
+fn reflection(style: Style, position: vec3<f32>) -> vec3<f32> {
+    let way = normalize(position - view.world_position);
+    return air(style, vec3<f32>(way.x, -way.y, way.z));
+}
+
+// Rings of the drops falling in a puddle: 1 on a ring.
+fn drops(p: vec2<f32>, time: f32) -> f32 {
+    let q = p * 1.4;
+    let cell = floor(q);
+    let h = hash(cell);
+    let t = fract(time * 0.8 + h);
+    let center = vec2<f32>(hash(cell + 1.3), hash(cell + 7.1)) * 0.6 + 0.2;
+    let r = length(q - cell - center);
+    let width = max(fwidth(r), 0.01);
+    return smoothstep(width * 1.5, 0.0, abs(r - t * 0.35)) * (1.0 - t);
+}
+
+// Where the water stands on flat ground, when it rains.
+fn puddles(style: Style, position: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let p = turned(position.xz);
+    let n = value_noise(p * 0.21 + 5.0) * 0.65 + value_noise(p * 0.9) * 0.35;
+    return smoothstep(0.64, 0.67, n + (style.weather.y - 1.0) * 0.12) * smoothstep(0.96, 0.99, normal.y) * style.weather.y;
+}
+
+// A puddle: the sky in it, rippled by the drops.
+fn puddle(style: Style, color: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
+    let rings = drops(position.xz, globals.time) * style.weather.y;
+    return mix(reflection(style, position) * 0.62, color * 0.7, 0.4) + rings * 0.1;
 }
 
 // The baked map: r = grass, g = colour variation, ba = normal xz.
@@ -134,7 +217,8 @@ fn cloud_shadow(style: Style, world_xz: vec2<f32>, time: f32) -> f32 {
     let p = (world_xz - style.wind.xy * style.wind.w * 0.8 * time) / 130.0;
     let n = value_noise(p) * 0.62 + value_noise(p * 2.3 + 5.0) * 0.28 + value_noise(p * 7.0 + 9.0) * 0.1;
     let edge = mix(0.86, 0.5, amount);
-    return 1.0 - 0.75 * smoothstep(edge - 0.035, edge + 0.035, n);
+    // Under a grey sky, none of them stands out.
+    return mix(1.0 - 0.75 * smoothstep(edge - 0.035, edge + 0.035, n), 1.0, style.cover.y);
 }
 
 // Uses the first directional light of the scene. Shadows are looked for `away` metres
@@ -201,14 +285,24 @@ fn air(style: Style, way: vec3<f32>) -> vec3<f32> {
     let cream = mix(vec3<f32>(1.24, 1.0, 0.56), vec3<f32>(1.36, 0.84, 0.36), low * low);
     let evening = mix(lilac, cream, smoothstep(0.15, 0.95, toward)) * (light * 1.06 + 0.05);
     let glow = pow(toward, 10.0) * mix(0.05, 0.14, low) * style.light.w;
-    return mix(style.haze.rgb, evening, low * 0.85) + vec3<f32>(1.0, 0.8, 0.45) * glow;
+    var color = mix(style.haze.rgb, evening, low * 0.85) + vec3<f32>(1.0, 0.8, 0.45) * glow;
+    // Grey under the clouds.
+    let grey = dot(color, vec3<f32>(0.3, 0.59, 0.11));
+    color = mix(color, vec3<f32>(grey) * vec3<f32>(0.9, 0.95, 1.0) * 0.9, style.cover.y * 0.75);
+    // Night: deep blue, lighter toward the moon and along the horizon.
+    let up = clamp(way.y, 0.0, 1.0);
+    let moonlit = pow(toward, 6.0) * 0.06 * (1.0 - style.cover.y * 0.7);
+    let night = mix(vec3<f32>(0.05, 0.075, 0.14), vec3<f32>(0.02, 0.032, 0.075), smoothstep(0.0, 0.5, up))
+        + vec3<f32>(0.5, 0.58, 0.75) * moonlit;
+    color = mix(color, night * mix(1.0, 0.75, style.cover.y), style.weather.x);
+    return color + vec3<f32>(0.55, 0.6, 0.75) * lightning_at(style).y * 0.45;
 }
 
 fn cel(style: Style, light: Light, jitter: f32, base: vec3<f32>, shadow: vec3<f32>, highlight: vec3<f32>) -> vec3<f32> {
     let v = light.value + jitter * style.cel.w;
     let soft = max(style.cel.z, 0.001) * light.blur;
     let lit = smoothstep(style.cel.x - soft, style.cel.x + soft, v)
-        * smoothstep(0.25, 0.75, light.shadow);
+        * smoothstep(0.25, 0.75, light.shadow) * clouded(style);
     let bright = smoothstep(style.cel.y - soft, style.cel.y + soft, v);
     let sunny = mix(base, highlight, bright) * light.tint * grazing_light(style, lit);
     return mix(shaded(style, base, shadow) * light.shade, sunny, lit);
@@ -233,7 +327,7 @@ fn beneath(style: Style, way: vec3<f32>) -> vec3<f32> {
     let banks = wide * 0.55 + value_noise(turned(p) / 330.0 + wide * 2.0) * 0.3 + value_noise(p / 120.0) * 0.15;
     var land = mix(style.grass_shadow.rgb, style.grass_a.rgb, 0.4);
     land = mix(land, style.snow_shadow.rgb, style.horizon.z);
-    land = mix(land, style.water.rgb, style.horizon.y);
+    land = weathered(style, mix(land, style.water.rgb, style.horizon.y));
     let clear = smoothstep(0.62, 0.4, banks) * 0.3 * smoothstep(0.02, 0.3, -way.y);
     let bright = mix(mist, vec3<f32>(1.0), 0.22 * smoothstep(0.5, 0.72, banks) * smoothstep(0.0, 0.2, -way.y));
     return mix(bright, land, clear);
@@ -257,6 +351,11 @@ fn dirt_color(style: Style, light: Light, jitter: f32, variation: f32) -> vec3<f
 }
 
 fn apply_haze(style: Style, color: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
+    return hazed(style, weathered(style, color), position);
+}
+
+// The same, for a colour which already went through `weathered`.
+fn hazed(style: Style, color: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
     let d = distance(position, view.world_position);
     let far = air(style, (position - view.world_position) / max(d, 1e-3));
     return mix(color, far, smoothstep(style.extent.z, style.extent.w, d));

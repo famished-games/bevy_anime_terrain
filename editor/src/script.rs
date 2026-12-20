@@ -6,7 +6,7 @@
 //!
 //! One command per line: `wait frames`, `move x y`, `glide x y frames`, `down`, `up`,
 //! `click x y`, `key Enter`, `hold ShiftLeft`, `release ShiftLeft`, `ctrl z`,
-//! `view x y z distance yaw pitch`, `save path`, `open path`, `shot path`, `gpu name`, `sun around height`, `clouds amount`, `horizon index`, `quit`.
+//! `view x y z distance yaw pitch`, `save path`, `open path`, `shot path`, `gpu name`, `sun around height`, `clouds amount`, `rain`, `snowfall`, `snow_cover` and `storm` with an amount, `horizon index`, `quit`.
 
 use std::{collections::VecDeque, path::PathBuf};
 
@@ -230,6 +230,10 @@ fn play(
         // Around, then height.
         "sun" => document.map.style.sun = Vec2::new(number(1), number(2)),
         "clouds" => document.map.style.clouds = number(1),
+        "rain" => document.map.style.rain = number(1),
+        "snowfall" => document.map.style.snowfall = number(1),
+        "snow_cover" => document.map.style.snow_cover = number(1),
+        "storm" => document.map.style.storm = number(1),
         "horizon" => {
             document.map.style.horizon = bevy_anime_terrain::Horizon::ALL[number(1) as usize];
         }

@@ -4,7 +4,7 @@ import bevy_pbr::render::mesh_functions;
 import bevy_pbr::render::forward_io::{Vertex, VertexOutput, decompress_vertex};
 import bevy_pbr::render::mesh_view_bindings::{globals, view};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
-import package::shaders::common::{Light, Style, apply_haze, cel, cloud_shadow, dirt_color, hash, sun, value_noise};
+import package::shaders::common::{Light, Style, cel, cloud_shadow, dirt_color, hash, hazed, puddle, puddles, reflection, snowed, sun, value_noise, weathered};
 import package::shaders::inspect::{ROAD, inspected};
 @if(TRIANGLES)
 import package::shaders::inspect::{edge_at, with_triangles};
@@ -18,6 +18,23 @@ struct Road {
     shape: vec4<f32>,
     // edge lines, crosswalks, side of the traffic (1 right, -1 left)
     options: vec4<f32>,
+    // space between the lamps, how far from the middle their light falls
+    lamps: vec4<f32>,
+}
+
+// The light of the lamps on the asphalt, as `lamps` in road_mesh.rs places them: one at
+// each half space, on alternate sides.
+fn lamp_light(uv: vec2<f32>) -> f32 {
+    let spacing = road.lamps.x;
+    if (spacing < 1.0) {
+        return 0.0;
+    }
+    let n = round(uv.y / spacing + 0.5);
+    let along = uv.y - (n - 0.5) * spacing;
+    let side = select(-1.0, 1.0, (u32(max(n, 0.0)) % 2u) == 0u);
+    let across = uv.x - side * road.lamps.y;
+    let d = along * along / 30.0 + across * across / 14.0;
+    return exp(-d * 1.4);
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> style: Style;
@@ -117,7 +134,7 @@ fn asphalt(light: Light, position: vec3<f32>, tracks: f32, paint: f32) -> vec3<f
     let fine = value_noise(position.xz * vec2<f32>(1.7, 3.1) + 13.0);
     let tone = 1.0 + (smoothstep(0.42, 0.5, broad) - 0.5) * 0.09
         + (smoothstep(0.6, 0.68, fine) - 0.3) * 0.06 + tracks * 0.1;
-    let base = style.asphalt.rgb * tone;
+    let base = style.asphalt.rgb * tone * mix(1.0, 0.7, style.weather.y);
     let dab = fine - 0.5;
     let ground = cel(style, light, dab * 0.3, base, style.asphalt_shadow.rgb * tone, base * 1.06);
     // Paint slightly worn by the traffic.
@@ -179,7 +196,25 @@ fn fragment(
         let base = in.color.rgb;
         color = cel(style, light, 0.0, base, base * vec3<f32>(0.5, 0.52, 0.66), base * 1.08);
     }
-    var shown = inspected(style.horizon.w, apply_haze(style, color, position), normal, light, 0.0, ROAD);
+    if (matter < 1.5) {
+        // Wet asphalt mirrors the sky, and holds puddles.
+        let to_view = normalize(view.world_position - position);
+        let grazing = pow(1.0 - max(to_view.y, 0.0), 3.0);
+        color = mix(color, reflection(style, position), style.weather.y * grazing * 0.35);
+        color = mix(color, puddle(style, color, position), puddles(style, position, normal) * 0.8);
+    }
+    color = snowed(style, light, color, normal, dab + 0.5);
+    var seen = weathered(style, color);
+    let dark = smoothstep(0.25, 0.6, style.weather.x);
+    if (matter < 1.5) {
+        // Lit after the night has darkened the rest.
+        let pool = lamp_light(in.uv);
+        seen += (color * vec3<f32>(1.5, 1.25, 0.8) + vec3<f32>(0.16, 0.12, 0.05)) * pool * dark;
+    } else if (matter > 4.5 && in.color.r > 0.9 && in.color.b < in.color.r * 0.8) {
+        // The glass of a lamp.
+        seen = mix(seen, vec3<f32>(4.0, 3.4, 2.2), dark);
+    }
+    var shown = inspected(style.horizon.w, hazed(style, seen, position), normal, light, 0.0, ROAD);
     @if(TRIANGLES) {
         shown = with_triangles(style.horizon.w, shown, edge_at(inside), rank, 0.0);
     }

@@ -53,6 +53,8 @@ pub(crate) struct StyleUniform {
     sky: Vec4,
     horizon: Vec4,
     light: Vec4,
+    weather: Vec4,
+    cover: Vec4,
 }
 
 pub(crate) fn linear(color: Color) -> Vec4 {
@@ -93,7 +95,7 @@ impl StyleUniform {
             ),
             water: linear(s.water),
             wet: Vec4::new(
-                s.wetness,
+                s.wetness.max(s.rain.clamp(0.0, 1.0) * 0.85),
                 data.water_level.unwrap_or(-1e9),
                 data.far_distance,
                 f32::from(data.sea),
@@ -112,7 +114,9 @@ impl StyleUniform {
             snow_shadow: linear(s.snow_shadow),
             sand: linear(s.sand),
             sand_shadow: linear(s.sand_shadow),
-            sky: linear(s.sky).truncate().extend(s.clouds.clamp(0.0, 1.0)),
+            sky: linear(s.sky)
+                .truncate()
+                .extend(s.clouds.clamp(0.0, 1.0).max(s.overcast())),
             horizon: Vec4::new(
                 if s.horizon == Horizon::None {
                     0.0
@@ -129,6 +133,13 @@ impl StyleUniform {
                 s.backlight,
                 s.warmth.clamp(0.0, 1.0),
             ),
+            weather: Vec4::new(
+                s.night(),
+                s.rain.clamp(0.0, 1.0),
+                s.snowfall.clamp(0.0, 1.0),
+                s.storm.clamp(0.0, 1.0),
+            ),
+            cover: Vec4::new(s.snow_cover.clamp(0.0, 1.0), s.overcast(), 0.0, 0.0),
         }
     }
 

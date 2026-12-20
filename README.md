@@ -33,7 +33,7 @@ cargo run --example demo
 | | |
 |---|---|
 | [Éditeur de cartes](docs/editeur.md) | outils, raccourcis, vos modèles, partir d'un lieu réel |
-| [Ambiance](docs/ambiance.md) | lumière, vent, ciel, couleurs : chaque réglage |
+| [Ambiance](docs/ambiance.md) | lumière, nuit, météo, vent, ciel, couleurs : chaque réglage |
 | [Fonctionnement interne](docs/interne.md) | pour modifier le plugin, tester, faire des captures |
 | `cargo doc --open` | toute l'API Rust |
 
@@ -80,6 +80,18 @@ donnez à `sky` une opacité nulle.
 Au-delà des bords de la carte, `AnimeTerrainStyle::horizon` peint un lointain éclairé par le
 soleil du jeu : `Hills`, `Forest`, `Mountains`, `SnowyMountains`, `Islands` ou `None`.
 `horizon_height` règle sa hauteur. Dans l'éditeur : **Ambiance > Lointain**.
+
+## Nuit et météo
+
+| | |
+|---|---|
+| ![nuit](docs/images/weather_lamps.jpg) | ![neige](docs/images/weather_snow.jpg) |
+| ![orage](docs/images/weather_storm.jpg) | ![lune](docs/images/weather_moon.jpg) |
+
+Sous l'horizon (`sun.y` < 0), la nuit tombe, la lune se lève avec les étoiles et les
+lampadaires s'allument. `rain`, `snowfall`, `snow_cover` et `storm` (de 0 à 1) ajoutent la
+pluie et ses flaques, la neige qui tombe, la neige au sol et les éclairs. Détails :
+[ambiance](docs/ambiance.md#nuit-et-météo).
 
 ## Textures peintes
 
@@ -272,7 +284,11 @@ triangles. L'UV.x choisit la couleur : 0 = herbe, 0,5 = `center` (cœur, fil de 
 ## Limites
 
 * Pas de ponts ni de tunnels : sur l'eau, une route passe sur une digue.
-* Les lampadaires n'éclairent pas.
+* Les lampadaires n'éclairent que l'asphalte : ni trottoirs, ni herbe, ni objets.
+* Au passage du soleil à la lune (−3°), la lumière change d'un coup de côté.
+* Pas de fenêtres éclairées la nuit.
+* La pluie et la neige ne tombent que près de la caméra (une boîte d'environ 30 m) et
+  passent à travers les toits.
 * Demande une carte graphique avec compute shaders : pas de WebGL 2.
 * Les rayons ne se voient que si le soleil est dans l'image, ou juste à côté.
 * Seule la première `DirectionalLight` éclaire le terrain.

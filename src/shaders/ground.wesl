@@ -1,6 +1,6 @@
 import bevy_pbr::render::forward_io::VertexOutput;
 import bevy_pbr::render::mesh_view_bindings::{globals, view};
-import package::shaders::common::{Light, Style, air, apply_haze, cel, cloud_shadow, decode_normal, dirt_color, beneath, dapple, far_blur, grass_color, grazing_light, meadow, shaded, sun, turned, value_noise, wind_wave};
+import package::shaders::common::{Light, Style, air, apply_haze, cel, clouded, cloud_shadow, puddle, puddles, snowed, decode_normal, dirt_color, beneath, dapple, far_blur, grass_color, grazing_light, meadow, shaded, sun, turned, value_noise, wind_wave};
 import package::shaders::inspect::{GROUND, inspected};
 @if(TRIANGLES)
 import package::shaders::inspect::{edge_at, with_triangles};
@@ -150,7 +150,7 @@ fn rock_color(light: Light, position: vec3<f32>, normal: vec3<f32>, rock: Rock) 
     // Between the sun and the shade, faces that only catch some of it.
     let sun_value = dot(facet, light.direction) - light.direction.y + 0.56;
     let edge = style.cel.x;
-    let shadow = smoothstep(0.25, 0.75, light.shadow);
+    let shadow = smoothstep(0.25, 0.75, light.shadow) * clouded(style);
     let grazed = smoothstep(edge - 0.3, edge - 0.25, sun_value);
     let lit = smoothstep(edge - 0.07, edge - 0.02, sun_value);
     let bright = smoothstep(style.cel.y, style.cel.y + 0.05, sun_value);
@@ -252,7 +252,9 @@ fn fragment(
     let flowers = style.far_tint.rgb * light.tint * mix(vec3<f32>(0.55, 0.6, 0.75), vec3<f32>(0.95), sunny);
     let reach = away / style.wet.z;
     grass = mix(grass, flowers, style.far_tint.a * smoothstep(0.65, 0.95, reach));
-    var dirt = dirt_color(style, light, dabs, strokes.r);
+    // Rain darkens what it soaks.
+    grass *= mix(1.0, 0.86, style.weather.y);
+    var dirt = dirt_color(style, light, dabs, strokes.r) * mix(1.0, 0.72, style.weather.y);
     // Wet mud: short streaks of sky, on the sides facing the sun.
     let gloss = dot(normal, normalize(light.direction + to_view));
     let streak = smoothstep(0.74, 0.8, value_noise(position.xz * vec2<f32>(6.0, 19.0) + 31.0));
@@ -277,6 +279,9 @@ fn fragment(
     let snow = cel(style, light, dabs * 0.7, style.snow.rgb * mix(0.955, 1.0, strokes.r),
         style.snow_shadow.rgb, vec3<f32>(1.0));
     color = mix(color, snow, snowy);
+    let bare = 1.0 - smoothstep(0.35, 0.55, border);
+    color = mix(color, puddle(style, color, position), puddles(style, position, normal) * bare * (1.0 - snowy));
+    color = snowed(style, light, color, normal, strokes.b);
 
     // Still water: a flat tone, lighter at grazing angles, with a few drifting dabs.
     let depth = select(in.uv_b.x - style.wet.y + dabs * 0.05, 1.0, around);

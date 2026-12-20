@@ -52,7 +52,7 @@ pub struct AnimeTerrainStyle {
     pub root_darkening: f32,
 
     /// Where the sun is, in degrees: around, then above the horizon. For a
-    /// [`StyledSun`](crate::StyledSun).
+    /// [`StyledSun`](crate::StyledSun). Below 0, night falls, and the moon rises opposite.
     pub sun: Vec2,
     /// How golden the light gets as the sun goes down: 0 for a sun that stays white.
     pub warmth: f32,
@@ -94,6 +94,15 @@ pub struct AnimeTerrainStyle {
     /// Whether the ground goes on beyond the map, down to the mist. Only to be looked at,
     /// and only if there is a horizon and no sea.
     pub surroundings: bool,
+
+    /// How hard it rains, from 0 to 1. The sky clouds over and the ground gets wet.
+    pub rain: f32,
+    /// How much snow falls, from 0 to 1.
+    pub snowfall: f32,
+    /// Snow lying on the ground and on the plants, from 0 to 1.
+    pub snow_cover: f32,
+    /// Lightning and gusts, from 0 to 1.
+    pub storm: f32,
 }
 
 impl Default for AnimeTerrainStyle {
@@ -158,6 +167,10 @@ impl AnimeTerrainStyle {
             horizon: Horizon::Hills,
             horizon_height: 1.0,
             surroundings: true,
+            rain: 0.0,
+            snowfall: 0.0,
+            snow_cover: 0.0,
+            storm: 0.0,
         }
     }
 
