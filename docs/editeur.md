@@ -1,0 +1,120 @@
+# Éditeur de cartes
+
+![éditeur](editor.jpg)
+
+```
+cargo run -p terrain_editor -- chemin/vers/mon_jeu/assets
+```
+
+Le dossier `assets` de votre jeu est facultatif (sinon, celui du dossier courant). Une carte
+`.terrain` peut être ajoutée pour l'ouvrir directement.
+
+| Outil | Geste |
+|---|---|
+| 1 Sélection | cliquer, glisser pour déplacer, Suppr, Ctrl+D pour dupliquer, F pour cadrer |
+| 2 Sculpter | glisser ; Maj inverse, Ctrl lisse |
+| 3 Reliefs | glisser depuis le centre : colline, montagne, plateau, cuvette |
+| 4 Sol | peindre herbe, terre, roche, neige ou sable ; Maj rend le sol au relief |
+| 5 Routes | un clic par point, cliquer-glisser pour tirer sa flèche, double-clic ou Entrée pour finir |
+| 6 Plantes | glisser pour planter, Maj pour arracher |
+| 7 Arbres | créer un arbre, puis le planter de la même façon |
+| 8 Objets | cliquer pour poser, glisser pour orienter |
+
+Caméra : clic droit pour tourner, clic milieu pour déplacer, molette pour zoomer, ZQSD ou
+flèches. Annuler : Ctrl+Z. Rétablir : Ctrl+Y.
+
+**Vues fixes.** Cliquez une face du cube, en haut à droite : la vue se met droite et sans
+perspective. Glissez le cube pour tourner. Pavé numérique, comme dans Blender : 7 dessus,
+1 face, 3 droite, Ctrl+1 et Ctrl+3 pour l'opposé, 5 perspective, 2 4 6 8 tourner, `.` cadrer.
+
+**Déplacer sur un axe**, comme dans Blender, une fois un élément sélectionné :
+
+| Touche | Effet |
+|---|---|
+| G | déplacer ; puis X, Y ou Z pour rester sur un axe (Z : la hauteur) |
+| R, S | tourner, changer l'échelle |
+| chiffres | valeur exacte : `G` `X` `5` `Entrée` avance de 5 m |
+| Ctrl | par pas de 1 m, 5° ou 0,1 |
+| clic ou Entrée, Échap ou clic droit | valider, abandonner |
+| Maj+D, X | dupliquer et déplacer, effacer |
+
+X, Y ou Z marche aussi pendant un glisser à la souris. Tant qu'un élément est sélectionné,
+les lettres agissent sur lui : la caméra avance avec les flèches, ou avec ZQSD après Échap.
+Les routes suivent le sol : elles n'ont pas de mouvement en Z.
+
+**Flèches des routes**, comme les splines de SolidWorks. Chaque point d'une route
+sélectionnée a une flèche : sa direction donne l'angle, sa longueur dit jusqu'où la route le
+garde. Ctrl : pas de 15°. L'angle et la longueur se tapent aussi dans le panneau de droite,
+où « Auto » rend la flèche au lissage automatique.
+
+**Filtre de sélection**, comme dans KiCad, dans l'outil Sélection : cochez ce que la souris
+peut prendre (routes, points, reliefs, bâtiments, ou un seul modèle). « seul » ne garde
+que cette ligne, « Tout » remet tout.
+
+**Voir ce qui se passe dessous.** F3 fait défiler les vues (Maj+F3 en arrière), comme le menu
+« Vue » en haut : image avec ses triangles, triangles en couleur, orientation des faces,
+niveaux de détail, lumière seule, shaders. Un panneau donne la légende, le nombre de
+triangles et le temps de chaque étape sur la carte graphique ; F4 le garde dans la vue normale.
+Dans votre jeu : changez la ressource `TerrainView`.
+
+**Lumière.** Dans Ambiance > Lumière : « Midi », « Après-midi », « Heure dorée » ou
+« Couchant » en un clic, puis la direction, la chaleur, le ciel dans les ombres, le soleil à
+travers l'herbe, le halo et les rayons. Tout est enregistré avec la carte. Détail de chaque
+réglage : [ambiance](ambiance.md).
+
+**Rien n'est figé.** Une carte est une recette, appliquée toujours dans le même ordre :
+relief de base, reliefs posés, falaises, sculpture, routes, sol, plantes, objets. Déplacez
+une route : l'ancien terrain se referme, le nouveau se creuse, et vos retouches restent.
+Seules les zones touchées sont recalculées.
+
+Dans le jeu, une ligne suffit :
+
+```rust
+commands.spawn(TerrainScene(asset_server.load("cartes/vallee.terrain")));
+```
+
+## Ajouter vos modèles
+
+Copiez un `.glb` n'importe où dans `assets` (ou bouton « Importer… »). Il apparaît aussitôt :
+
+* dans **Objets**, pour le poser à la main (maison, clôture) ;
+* dans **Plantes > Ajouter**, pour en semer des milliers (fougère, buisson).
+
+Pour une plante, chaque matériau garde sa couleur, sauf ceux nommés `grass`, `center` et
+`tint`, qui prennent les couleurs réglables de la plante. Racine à l'origine, très peu de
+triangles. `blender/generate_samples.py` crée les exemples de `assets`.
+
+## Partir d'un lieu réel
+
+![lacets du Stelvio](stelvio.jpg)
+
+`assets/maps/stelvio.terrain` est le col du Stelvio : 3,2 × 2,4 km de relief réel, la SS38
+et ses lacets, les bâtiments du col et de Franzenshöhe à leur place. La hauteur 0 y est à
+2200 m d'altitude. Pour l'ouvrir :
+
+```sh
+cargo run -p terrain_editor -- assets assets/maps/stelvio.terrain
+```
+
+`tools/import_place.py` l'a créée, et fait de même pour un autre endroit (Python seul
+suffit, sans rien installer) :
+
+```sh
+python tools/import_place.py 46.5326 10.4655 --size 3200 2400 --name stelvio --base 2200 --pass-sign stelvio_sign
+python tools/import_place.py 45.0640 6.4075 --size 2500 2500 --name galibier
+```
+
+Les deux nombres sont la latitude et la longitude du centre. Relancer la commande remplace
+la carte du même nom, avec ce qui y a été changé à la main. Les bâtiments sont des modèles
+simplifiés (`blender/generate_alpine.py`), choisis selon la taille au sol ; la roche, la
+neige et la forêt (sapins, mélèzes, quelques arbres morts) sont réparties selon l'altitude,
+pas relevées sur place.
+
+Les données ne viennent pas de Google Maps, dont les conditions interdisent de les
+extraire, mais de sources ouvertes :
+
+- routes et bâtiments : © les contributeurs d'[OpenStreetMap](https://www.openstreetmap.org/copyright),
+  licence ODbL. **Un jeu qui utilise la carte doit afficher ce crédit** ;
+- relief : relevé laser de la [province de Bolzano](https://data.civis.bz.it) (CC0), et
+  ailleurs les [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) d'AWS, moins
+  précises, dont les sources sont [à créditer](https://github.com/tilezen/joerd/blob/master/docs/attribution.md).

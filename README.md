@@ -3,7 +3,7 @@
 Plugin Bevy 0.20 pour générer des terrains d'herbe au style anime, d'après le
 [tutoriel Blender de trungduyng](https://trungduyng.substack.com/p/anime-grass-tutorial-blender).
 
-![aperçu](docs/preview.png)
+![aperçu](docs/preview.jpg)
 
 ```
 cargo run --example demo
@@ -23,125 +23,40 @@ cargo run --example demo
 | R | nouveau terrain |
 | G | taille de la carte : 100 m, 1 km, 3 km |
 
+## Documentation
+
+| | |
+|---|---|
+| [Éditeur de cartes](docs/editeur.md) | outils, raccourcis, vos modèles, partir d'un lieu réel |
+| [Ambiance](docs/ambiance.md) | lumière, vent, ciel, couleurs : chaque réglage |
+| [Fonctionnement interne](docs/interne.md) | pour modifier le plugin, tester, faire des captures |
+| `cargo doc --open` | toute l'API Rust |
+
 ## Éditeur de cartes
 
-![éditeur](docs/editor.png)
+![éditeur](docs/editor.jpg)
 
 ```
 cargo run -p terrain_editor -- chemin/vers/mon_jeu/assets
 ```
 
-Le dossier `assets` de votre jeu est facultatif (sinon, celui du dossier courant). Une carte
-`.terrain` peut être ajoutée pour l'ouvrir directement.
-
-| Outil | Geste |
-|---|---|
-| 1 Sélection | cliquer, glisser pour déplacer, Suppr, Ctrl+D pour dupliquer, F pour cadrer |
-| 2 Sculpter | glisser ; Maj inverse, Ctrl lisse |
-| 3 Reliefs | glisser depuis le centre : colline, montagne, plateau, cuvette |
-| 4 Sol | peindre herbe, terre, roche, neige ou sable ; Maj rend le sol au relief |
-| 5 Routes | un clic par point, cliquer-glisser pour tirer sa flèche, double-clic ou Entrée pour finir |
-| 6 Plantes | glisser pour planter, Maj pour arracher |
-| 7 Arbres | créer un arbre, puis le planter de la même façon |
-| 8 Objets | cliquer pour poser, glisser pour orienter |
-
-Caméra : clic droit pour tourner, clic milieu pour déplacer, molette pour zoomer, ZQSD ou
-flèches. Annuler : Ctrl+Z. Rétablir : Ctrl+Y.
-
-**Vues fixes.** Cliquez une face du cube, en haut à droite : la vue se met droite et sans
-perspective. Glissez le cube pour tourner. Pavé numérique, comme dans Blender : 7 dessus,
-1 face, 3 droite, Ctrl+1 et Ctrl+3 pour l'opposé, 5 perspective, 2 4 6 8 tourner, `.` cadrer.
-
-**Déplacer sur un axe**, comme dans Blender, une fois un élément sélectionné :
-
-| Touche | Effet |
-|---|---|
-| G | déplacer ; puis X, Y ou Z pour rester sur un axe (Z : la hauteur) |
-| R, S | tourner, changer l'échelle |
-| chiffres | valeur exacte : `G` `X` `5` `Entrée` avance de 5 m |
-| Ctrl | par pas de 1 m, 5° ou 0,1 |
-| clic ou Entrée, Échap ou clic droit | valider, abandonner |
-| Maj+D, X | dupliquer et déplacer, effacer |
-
-X, Y ou Z marche aussi pendant un glisser à la souris. Tant qu'un élément est sélectionné,
-les lettres agissent sur lui : la caméra avance avec les flèches, ou avec ZQSD après Échap.
-Les routes suivent le sol : elles n'ont pas de mouvement en Z.
-
-**Flèches des routes**, comme les splines de SolidWorks. Chaque point d'une route
-sélectionnée a une flèche : sa direction donne l'angle, sa longueur dit jusqu'où la route le
-garde. Ctrl : pas de 15°. L'angle et la longueur se tapent aussi dans le panneau de droite,
-où « Auto » rend la flèche au lissage automatique.
-
-**Filtre de sélection**, comme dans KiCad, dans l'outil Sélection : cochez ce que la souris
-peut prendre (routes, points, reliefs, bâtiments, ou un seul modèle). « seul » ne garde
-que cette ligne, « Tout » remet tout.
-
-**Voir ce qui se passe dessous.** F3 fait défiler les vues (Maj+F3 en arrière), comme le menu
-« Vue » en haut : image avec ses triangles, triangles en couleur, orientation des faces,
-niveaux de détail, lumière seule, shaders. Un panneau donne la légende, le nombre de
-triangles et le temps de chaque étape sur la carte graphique ; F4 le garde dans la vue normale.
-Dans votre jeu : changez la ressource `TerrainView`.
-
-**Rien n'est figé.** Une carte est une recette, appliquée toujours dans le même ordre :
-relief de base, reliefs posés, falaises, sculpture, routes, sol, plantes, objets. Déplacez
-une route : l'ancien terrain se referme, le nouveau se creuse, et vos retouches restent.
-Seules les zones touchées sont recalculées.
-
-Dans le jeu, une ligne suffit :
+Relief, sol, routes, plantes, arbres et objets, à la souris : voir le
+[guide](docs/editeur.md). Dans le jeu, une ligne charge la carte :
 
 ```rust
 commands.spawn(TerrainScene(asset_server.load("cartes/vallee.terrain")));
 ```
 
-### Ajouter vos modèles
-
-Copiez un `.glb` n'importe où dans `assets` (ou bouton « Importer… »). Il apparaît aussitôt :
-
-* dans **Objets**, pour le poser à la main (maison, clôture) ;
-* dans **Plantes > Ajouter**, pour en semer des milliers (fougère, buisson).
-
-Pour une plante, chaque matériau garde sa couleur, sauf ceux nommés `grass`, `center` et
-`tint`, qui prennent les couleurs réglables de la plante. Racine à l'origine, très peu de
-triangles. `blender/generate_samples.py` crée les exemples de `assets`.
-
-### Partir d'un lieu réel
-
-`assets/maps/stelvio.terrain` est le col du Stelvio : 3,2 × 2,4 km de relief réel, la SS38
-et ses lacets, les bâtiments du col et de Franzenshöhe à leur place. La hauteur 0 y est à
-2200 m d'altitude. Pour l'ouvrir :
-
-```sh
-cargo run -p terrain_editor -- assets assets/maps/stelvio.terrain
-```
-
-`tools/import_place.py` l'a créée, et fait de même pour un autre endroit (Python seul
-suffit, sans rien installer) :
-
-```sh
-python tools/import_place.py 46.5326 10.4655 --size 3200 2400 --name stelvio --base 2200 --pass-sign stelvio_sign
-python tools/import_place.py 45.0640 6.4075 --size 2500 2500 --name galibier
-```
-
-Les deux nombres sont la latitude et la longitude du centre. Relancer la commande remplace
-la carte du même nom, avec ce qui y a été changé à la main. Les bâtiments sont des modèles
-simplifiés (`blender/generate_alpine.py`), choisis selon la taille au sol ; la roche, la
-neige et les sapins sont répartis selon l'altitude, pas relevés sur place.
-
-Les données ne viennent pas de Google Maps, dont les conditions interdisent de les
-extraire, mais de sources ouvertes :
-
-- routes et bâtiments : © les contributeurs d'[OpenStreetMap](https://www.openstreetmap.org/copyright),
-  licence ODbL. **Un jeu qui utilise la carte doit afficher ce crédit** ;
-- relief : relevé laser de la [province de Bolzano](https://data.civis.bz.it) (CC0), et
-  ailleurs les [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) d'AWS, moins
-  précises, dont les sources sont [à créditer](https://github.com/tilezen/joerd/blob/master/docs/attribution.md).
+`assets/maps` contient deux exemples, dont le col du Stelvio, en relief et routes réels.
+**Un jeu qui utilise cette carte doit créditer** © les contributeurs d'OpenStreetMap
+([détails](docs/editeur.md#partir-dun-lieu-réel)).
 
 ## Ambiances prêtes à l'emploi
 
 | | |
 |---|---|
-| ![coquelicots](docs/poppies.png) | ![champ de bataille](docs/battlefield.png) |
-| ![montagnes](docs/mountains.png) | ![îles](docs/islands.png) |
+| ![coquelicots](docs/poppies.jpg) | ![champ de bataille](docs/battlefield.jpg) |
+| ![montagnes](docs/mountains.jpg) | ![îles](docs/islands.jpg) |
 
 ```rust
 commands.spawn((AnimeTerrain::poppy_field(), AnimeTerrainStyle::poppies()));
@@ -189,8 +104,15 @@ fn setup(mut commands: Commands) {
         AnimeTerrainStyle::sunny(),
     ));
     // Les shaders donnent des couleurs finales : pas de courbe de tonemapping.
-    commands.spawn((Camera3d::default(), Tonemapping::Linear, Transform::from_xyz(0.0, 12.0, 25.0)));
-    commands.spawn((DirectionalLight::default(), Transform::from_xyz(-6.0, 6.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y)));
+    // `StyledView` : halo et rayons de soleil. Sans lui, la caméra reste telle quelle.
+    commands.spawn((
+        Camera3d::default(),
+        Tonemapping::Linear,
+        StyledView::default(),
+        Transform::from_xyz(0.0, 12.0, 25.0),
+    ));
+    // `StyledSun` : le style place et colore le soleil. Sans lui, il est à vous.
+    commands.spawn((DirectionalLight { shadow_maps_enabled: true, ..default() }, StyledSun));
 }
 ```
 
@@ -208,6 +130,10 @@ fn setup(mut commands: Commands) {
 * **Objets** (`props`) : des scènes `.glb` posées sur le sol, qu'elles suivent.
 * **Style** (`AnimeTerrainStyle`) : couleurs, ombres, vent, brume. Modifiable à tout
   moment, sans reconstruction.
+* **Autour de la carte** : `surroundings` prolonge le relief jusqu'à la brume. C'est un décor :
+  `height_at` et `raycast` n'en savent rien. Pas sur une mer, ni sans `horizon`.
+* **Lumière** : `sun` (direction et hauteur), `warmth`, `shade_light`, `backlight`, `glow`,
+  `rays`. Changez `sun.y` petit à petit pour faire tomber le soir.
 
 Une fois le terrain construit, son entité reçoit un `TerrainData`, en coordonnées
 locales au terrain :
@@ -225,7 +151,7 @@ sert ne peut pas être enregistrée.
 
 ## Routes
 
-![routes](docs/roads.png)
+![routes](docs/roads.jpg)
 
 Une route se dessine morceau par morceau, comme avec un crayon. Le terrain est creusé ou
 remblayé autour, et rien ne pousse dessus.
@@ -274,7 +200,7 @@ commands.spawn(AnimeTerrain { size: Vec2::splat(250.0), roads: routes, ..default
 
 ## Grandes cartes
 
-![prairie de 2 km](docs/large.png)
+![prairie de 2 km](docs/large.jpg)
 
 Il suffit d'augmenter `size`. Le terrain se construit en arrière-plan (l'ancien reste
 affiché) et le sol lointain est simplifié. À chaque image, un compute shader place les
@@ -339,6 +265,7 @@ triangles. L'UV.x choisit la couleur : 0 = herbe, 0,5 = `center` (cœur, fil de 
 * Pas de ponts ni de tunnels : sur l'eau, une route passe sur une digue.
 * Les lampadaires n'éclairent pas.
 * Demande une carte graphique avec compute shaders : pas de WebGL 2.
+* Les rayons ne se voient que si le soleil est dans l'image, ou juste à côté.
 * Seule la première `DirectionalLight` éclaire le terrain.
 * L'herbe reçoit les ombres mais n'en projette pas (comme dans le tutoriel).
 * Elle est absente du depth prepass, donc des effets qui en dépendent (SSAO…).
