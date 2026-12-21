@@ -86,7 +86,10 @@ impl Modal {
             Selection::Arrow(..) | Selection::Road(_) | Selection::Rim(_) | Selection::Node(_) => {
                 action == Action::Grab
             }
-            Selection::Landform(_) | Selection::Prop(_) | Selection::Via(..) => true,
+            Selection::Landform(_)
+            | Selection::Prop(_)
+            | Selection::Shaft(_)
+            | Selection::Via(..) => true,
         };
         possible.then(|| Self {
             action,
@@ -139,7 +142,10 @@ fn snap(value: f32, size: Option<f32>) -> f32 {
 
 /// Heights follow the ground: only some things have their own.
 pub fn has_height(selection: Selection) -> bool {
-    matches!(selection, Selection::Prop(_) | Selection::Landform(_))
+    matches!(
+        selection,
+        Selection::Prop(_) | Selection::Shaft(_) | Selection::Landform(_)
+    )
 }
 
 /// Changes the recipe, from what it was before.
@@ -162,6 +168,11 @@ pub fn apply(terrain: &mut AnimeTerrain, selection: Selection, change: Change) {
                     let prop = &mut terrain.props[i];
                     prop.position = (prop.position + flat).clamp(-half, half);
                     prop.lift += by.y;
+                }
+                Selection::Shaft(i) => {
+                    let shaft = &mut terrain.light_shafts[i];
+                    shaft.position = (shaft.position + flat).clamp(-half, half);
+                    shaft.lift += by.y;
                 }
                 Selection::Landform(i) => {
                     terrain.landforms[i].center += flat;
@@ -188,6 +199,10 @@ pub fn apply(terrain: &mut AnimeTerrain, selection: Selection, change: Change) {
             Selection::Prop(i) => {
                 let scale = &mut terrain.props[i].scale;
                 *scale = (*scale * by).clamp(0.01, 100.0);
+            }
+            Selection::Shaft(i) => {
+                let radius = &mut terrain.light_shafts[i].radius;
+                *radius = (*radius * by).clamp(0.05, 1000.0);
             }
             Selection::Landform(i) => {
                 let landform = &mut terrain.landforms[i];
@@ -336,6 +351,7 @@ pub fn run(
         })?;
         let lift = match selection {
             Selection::Prop(i) => terrain.props[i].lift,
+            Selection::Shaft(i) => terrain.light_shafts[i].lift,
             _ => 0.0,
         };
         Some(Vec3::new(p.x, data.height_at(p) + lift, p.y))
@@ -374,7 +390,10 @@ pub fn run(
             } else {
                 return;
             };
-            if !matches!(editor.tool, Tool::Select | Tool::Props | Tool::Landform) {
+            if !matches!(
+                editor.tool,
+                Tool::Select | Tool::Props | Tool::Landform | Tool::Shafts
+            ) {
                 return;
             }
             if duplicates {

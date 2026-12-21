@@ -15,6 +15,7 @@ use crate::{
     horizon::Horizon,
     inspect::{TerrainView, TriangleKey},
     plants::PlantShape,
+    roads::{MOUTH, RoadMap},
 };
 
 const GROUND_SHADER: &str = "embedded://bevy_anime_terrain/shaders/ground.wesl";
@@ -55,6 +56,7 @@ pub(crate) struct StyleUniform {
     light: Vec4,
     weather: Vec4,
     cover: Vec4,
+    moon: Vec4,
 }
 
 pub(crate) fn linear(color: Color) -> Vec4 {
@@ -145,6 +147,7 @@ impl StyleUniform {
                 s.gustiness(),
                 0.0,
             ),
+            moon: Vec4::new(f32::from(s.moon_up()), 1.0 - s.direct_light(), 0.0, 0.0),
         }
     }
 
@@ -152,6 +155,36 @@ impl StyleUniform {
     pub(crate) fn triangles(&self) -> bool {
         self.horizon.w == TerrainView::Wireframe as u32 as f32
             || self.horizon.w == TerrainView::Triangles as u32 as f32
+    }
+}
+
+/// Most mouths of tunnels that open the ground.
+pub(crate) const PORTALS: usize = 16;
+
+/// Mirrors `Portals` in ground.wesl: where the ground opens into the mouth of a tunnel.
+#[derive(ShaderType, Clone, Debug, Default)]
+pub(crate) struct PortalUniform {
+    count: UVec4,
+    /// Two for each: centre of the road at the mouth, half width; direction into the
+    /// tunnel (xy), height above the road, depth.
+    boxes: [Vec4; 32],
+}
+
+impl PortalUniform {
+    pub(crate) fn new(roads: Option<&RoadMap>) -> Self {
+        let mut uniform = Self::default();
+        let portals = roads.into_iter().flat_map(|roads| &roads.portals);
+        for (i, portal) in portals.take(PORTALS).enumerate() {
+            uniform.boxes[2 * i] = portal.center.extend(portal.half_width + 0.1);
+            uniform.boxes[2 * i + 1] = Vec4::new(
+                portal.inward.x,
+                portal.inward.y,
+                portal.wall + portal.rise + 0.3,
+                MOUTH + 2.5,
+            );
+            uniform.count.x = i as u32 + 1;
+        }
+        uniform
     }
 }
 
@@ -246,6 +279,8 @@ pub struct GroundMaterial {
     #[texture(6)]
     #[sampler(7)]
     pub(crate) rock: Handle<Image>,
+    #[uniform(8)]
+    pub(crate) portals: PortalUniform,
 }
 
 impl From<&GroundMaterial> for TriangleKey {

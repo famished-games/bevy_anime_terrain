@@ -15,8 +15,21 @@ use crate::{AnimeTerrainStyle, TerrainView};
 const RAYS_SHADER: &str = "embedded://bevy_anime_terrain/shaders/rays.wesl";
 /// Below this height of the sun, in degrees, the moon lights the scene.
 const MOONRISE: f32 = -3.0;
-/// How high the moon stands, in degrees.
+/// On either side of `MOONRISE`, in degrees, the direct light fades out then back in, so
+/// that the sun can hand over to the moon without a jump.
+const HANDOVER: f32 = 4.0;
+/// How high the moon stands when it takes over, then once the night has fallen, in degrees.
+const MOON_RISING: f32 = 8.0;
 const MOON_HEIGHT: f32 = 38.0;
+/// How far below `MOONRISE` the sun must go for the moon to stand at `MOON_HEIGHT`.
+const MOON_CLIMB: f32 = 15.0;
+/// Colour of the moonlight, dimmer than the sun for the meshes lit as usual.
+const MOONLIGHT: Vec3 = Vec3::new(0.62 * 0.3, 0.72 * 0.3, 0.3);
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
 
 /// On the `DirectionalLight` of the scene: the style of the terrain then places it and
 /// colours it. See [`AnimeTerrainStyle::sun`].
@@ -45,7 +58,7 @@ impl AnimeTerrainStyle {
     /// How the light is turned, for a `DirectionalLight`: the sun, or at night the moon.
     pub fn sun_rotation(&self) -> Quat {
         let [around, height] = if self.moon_up() {
-            [self.sun.x + 180.0, MOON_HEIGHT]
+            [self.sun.x + 180.0, self.moon_height()]
         } else {
             [self.sun.x, self.sun.y.max(1.5)]
         }
@@ -56,6 +69,19 @@ impl AnimeTerrainStyle {
     /// Whether the moon has taken the place of the sun.
     pub fn moon_up(&self) -> bool {
         self.sun.y < MOONRISE
+    }
+
+    /// How much direct light there is, from 0 to 1: 1 most of the time, but it fades out
+    /// as the sun sets, and back in as the moon rises, so the light never jumps.
+    pub fn direct_light(&self) -> f32 {
+        smooth((self.sun.y - MOONRISE).abs() / HANDOVER)
+    }
+
+    /// How high the moon stands, in degrees: low on the horizon when it takes over, then
+    /// higher as the night deepens.
+    fn moon_height(&self) -> f32 {
+        let t = smooth((MOONRISE - self.sun.y) / MOON_CLIMB);
+        MOON_RISING + (MOON_HEIGHT - MOON_RISING) * t
     }
 
     /// 0 in the day, 1 at night, in between at dusk.
@@ -88,17 +114,23 @@ impl AnimeTerrainStyle {
 
     /// White at noon, golden then orange in the evening, pale blue under the moon. Dimmer
     /// at night, for the meshes lit as usual: the terrain only takes its colour.
+    /// Around moonrise, the colour goes from the one to the other, and dims: see
+    /// [`direct_light`](Self::direct_light).
     pub fn sun_color(&self) -> Color {
-        if self.moon_up() {
-            return Color::linear_rgb(0.62 * 0.3, 0.72 * 0.3, 0.3);
-        }
+        let moon = smooth((MOONRISE + HANDOVER - self.sun.y) / (2.0 * HANDOVER));
+        // Never black: the shaders take the hue of the light, whatever its strength.
+        let color = self.day_color().lerp(MOONLIGHT, moon) * self.direct_light().max(0.05);
+        Color::linear_rgb(color.x, color.y, color.z)
+    }
+
+    /// The colour of the sun, for its height.
+    fn day_color(&self) -> Vec3 {
         let noon = Vec3::ONE.lerp(Vec3::new(1.0, 0.96, 0.86), self.warmth.clamp(0.0, 1.0));
         let t = ((42.0 - self.sun.y) / 34.0).clamp(0.0, 1.0);
         let low = t * t * (3.0 - 2.0 * t) * self.warmth.clamp(0.0, 1.0);
         let golden = noon.lerp(Vec3::new(1.0, 0.80, 0.50), (low * 1.6).min(1.0));
         let color = golden.lerp(Vec3::new(1.0, 0.62, 0.36), (low * 2.0 - 1.0).max(0.0));
-        let color = color * (1.0 - self.night() * 0.6);
-        Color::linear_rgb(color.x, color.y, color.z)
+        color * (1.0 - self.night() * 0.6)
     }
 }
 
@@ -199,6 +231,7 @@ fn light_views(
             let moon = if style.moon_up() { 0.0 } else { 1.0 };
             let clear = 1.0 - style.overcast();
             let strength = style.rays.clamp(0.0, 1.0)
+                * style.direct_light()
                 * painted
                 * there
                 * f32::from(facing > 0.0)
@@ -270,6 +303,38 @@ mod tests {
         // A pale blue light.
         let color = at(-20.0).sun_color().to_linear();
         assert!(color.blue > color.red);
+    }
+
+    /// From the sun to the moon, the light seen on the ground changes a little at a time.
+    #[test]
+    fn the_sun_hands_over_to_the_moon_smoothly() {
+        let at = |height: f32| {
+            let style = AnimeTerrainStyle {
+                sun: Vec2::new(-60.0, height),
+                ..default()
+            };
+            let color = style.sun_color().to_linear();
+            let way = style.sun_rotation() * Vec3::NEG_Z;
+            (
+                way * style.direct_light(),
+                Vec3::new(color.red, color.green, color.blue),
+            )
+        };
+        let mut height = 10.0;
+        let mut last = at(height);
+        while height > -25.0 {
+            height -= 0.05;
+            let now = at(height);
+            assert!(now.0.distance(last.0) < 0.03, "light jumps at {height}");
+            assert!(now.1.distance(last.1) < 0.03, "colour jumps at {height}");
+            last = now;
+        }
+        // Gone at the very moment of the handover.
+        let style = AnimeTerrainStyle {
+            sun: Vec2::new(0.0, MOONRISE),
+            ..default()
+        };
+        assert_eq!(style.direct_light(), 0.0);
     }
 
     #[test]

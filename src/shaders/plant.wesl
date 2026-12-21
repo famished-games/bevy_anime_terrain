@@ -7,6 +7,8 @@ import package::shaders::plant_field::{Field, Plant, CARD, MASKS, OWN, SMOOTH_LE
 import package::shaders::inspect::{GRASS, LEAVES, PICTURES, SOLID, inspected};
 @if(TRIANGLES)
 import package::shaders::inspect::{edge_at, with_triangles};
+@if(MOTION_VECTOR_PREPASS)
+import bevy_pbr::prepass::bindings::previous_view_uniforms;
 
 @if(TRIANGLES)
 enable primitive_index;
@@ -30,7 +32,8 @@ const MARGIN: f32 = 1.1;
 const PICTURE: u32 = 1000u;
 
 struct Varyings {
-    @builtin(position) clip: vec4<f32>,
+    // The depth prepass must find exactly the same depth.
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) world_position: vec3<f32>,
     // Everything flat is shared by a whole plant: one plant is one brush stroke.
     // The root, and how far from a point of the plant its own shadow ends.
@@ -79,6 +82,12 @@ fn vertex(
     @location(2) lean: vec4<i32>,
     @builtin(instance_index) bunch: u32,
 ) -> Varyings {
+    return placed_vertex(place, look_of, lean, bunch);
+}
+
+// Shared by the picture and the depth prepass, which must agree to the last bit. Time
+// is that of the field, and not `globals`, which the prepass does not have.
+fn placed_vertex(place: vec4<i32>, look_of: vec4<f32>, lean: vec4<i32>, bunch: u32) -> Varyings {
     var out: Varyings;
     let level = u32(lean.w);
     let rank = bunch * field.bunches[level] + u32(place.w);
@@ -100,7 +109,7 @@ fn vertex(
     let reach = length(vec2<f32>(field.layer.habitat.z, tall * 0.5)) * MARGIN;
     out.root = vec4<f32>(root, field.layer.surfaces.w * reach * 2.0 * max(plant.width, plant.height));
     out.normal = (field.world_from_local * vec4<f32>(decode_normal(vec4<f32>(0.0, look.xyz)), 0.0)).xyz;
-    out.traits = vec4<f32>(plant.luck, look.x, wave, cloud_shadow(field.style, root.xz, globals.time));
+    out.traits = vec4<f32>(plant.luck, look.x, wave, cloud_shadow(field.style, root.xz, field.layer.clock.x));
     out.kind = code;
     if (tall > TREE) {
         // Each tree has its tone, and each part of the forest too.
@@ -130,7 +139,7 @@ fn vertex(
         return out;
     }
 
-    out.world_position = root + swayed(field, plant, placed(plant, local), local.y, wave, globals.time);
+    out.world_position = root + swayed(field, plant, placed(plant, local), local.y, wave, field.layer.clock.x);
     out.facing = vec2<f32>(f32(level), 0.0);
     out.blade = vec2<f32>(local.y, min(look_of.w * 255.0 / MASKS, 1.0));
     out.own = look_of.rgb;
@@ -143,7 +152,7 @@ fn vertex(
         let up = cross(to_eye, right);
         let corner = u32(round(look_of.r * 255.0));
         let size = look_of.b * 0.5 * field.scales[level];
-        let side = card_side(corner, globals.time * (1.0 + wave) + plant.luck * 6.3 + local.x * 3.0, wave);
+        let side = card_side(corner, field.layer.clock.x * (1.0 + wave) + plant.luck * 6.3 + local.x * 3.0, wave);
         out.world_position += (right * side.x * plant.width + up * side.y * plant.height + to_eye * 0.35 * plant.width) * size;
         out.picture = card_uv(corner);
         // Each bunch of leaves is a little round too.
@@ -348,4 +357,98 @@ fn shade(in: Varyings, own: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
     let bearing = select(vec3<f32>(0.0, mix(0.78, 1.0, tip), 0.0), own_normal, layer.misc.w > 0.5);
     color = snowed(style, light, color, bearing, random);
     return vec4<f32>(seen_as(in, apply_haze(style, color, in.world_position), own_normal, light), 1.0);
+}
+
+// The depth prepass, with the normals and the motion of the view when the camera asks for
+// them. See `PlantPipeline::prepass_pipeline` in cull.rs.
+
+struct PrepassVaryings {
+    @builtin(position) @invariant clip: vec4<f32>,
+    @location(0) world_position: vec3<f32>,
+    @location(1) @interpolate(flat) normal: vec3<f32>,
+    @location(2) soft_normal: vec3<f32>,
+    @location(3) picture: vec2<f32>,
+    @location(4) @interpolate(flat) kind: u32,
+}
+
+// Only when the camera asks for normals or motion: a struct cannot be empty.
+@if(NORMAL_PREPASS || MOTION_VECTOR_PREPASS)
+struct PrepassOutput {
+    @if(NORMAL_PREPASS) @location(0) normal: vec4<f32>,
+    @if(MOTION_VECTOR_PREPASS) @location(1) motion: vec2<f32>,
+}
+
+@vertex
+fn prepass_vertex(
+    @location(0) place: vec4<i32>,
+    @location(1) look_of: vec4<f32>,
+    @location(2) lean: vec4<i32>,
+    @builtin(instance_index) bunch: u32,
+) -> PrepassVaryings {
+    let v = placed_vertex(place, look_of, lean, bunch);
+    var out: PrepassVaryings;
+    out.clip = v.clip;
+    out.world_position = v.world_position;
+    out.normal = v.normal;
+    out.soft_normal = v.soft_normal;
+    out.picture = v.picture;
+    out.kind = v.kind;
+    return out;
+}
+
+@if(NORMAL_PREPASS || MOTION_VECTOR_PREPASS)
+fn prepass_output(in: PrepassVaryings) -> PrepassOutput {
+    var out: PrepassOutput;
+    @if(NORMAL_PREPASS) {
+        // Leaves and wood have their own normal, grass and pictures that of the ground.
+        let own = in.kind >= SMOOTH_LEAF && in.kind < PICTURE && dot(in.soft_normal, in.soft_normal) > 1e-6;
+        let normal = normalize(select(in.normal, in.soft_normal, own));
+        out.normal = vec4<f32>(normal * 0.5 + 0.5, 1.0);
+    }
+    @if(MOTION_VECTOR_PREPASS) {
+        // The motion of the camera only: the wind is left out.
+        let now = view.unjittered_clip_from_world * vec4<f32>(in.world_position, 1.0);
+        let before = previous_view_uniforms.unjittered_clip_from_world * vec4<f32>(in.world_position, 1.0);
+        out.motion = (now.xy / now.w - before.xy / before.w) * vec2<f32>(0.5, -0.5);
+    }
+    return out;
+}
+
+// Whether this point is not solid enough for the prepass. Only where the leaves are
+// solid: their soft edge is drawn over what is behind them.
+fn see_through(in: PrepassVaryings) -> bool {
+    let x = dpdx(in.picture);
+    let y = dpdy(in.picture);
+    var cover = 1.0;
+    if (in.kind == PICTURE) {
+        cover = textureSampleGrad(pictures, pictures_sampler, in.picture, x, y).a;
+    } else if (in.kind == CARD) {
+        cover = textureSampleGrad(leaves, leaves_sampler, in.picture, x, y).g;
+    }
+    // Same edge as in `cutout`.
+    let opacity = clamp((cover - 0.45) / max(fwidth(cover), 0.02) + 0.5, 0.0, 1.0);
+    return opacity < 0.999;
+}
+
+@if(NORMAL_PREPASS || MOTION_VECTOR_PREPASS)
+@fragment
+fn prepass_fragment(in: PrepassVaryings) -> PrepassOutput {
+    return prepass_output(in);
+}
+
+@if(NORMAL_PREPASS || MOTION_VECTOR_PREPASS)
+@fragment
+fn prepass_cutout(in: PrepassVaryings) -> PrepassOutput {
+    if (see_through(in)) {
+        discard;
+    }
+    return prepass_output(in);
+}
+
+// Depth only, for the layers with holes.
+@fragment
+fn prepass_depth_cutout(in: PrepassVaryings) {
+    if (see_through(in)) {
+        discard;
+    }
 }

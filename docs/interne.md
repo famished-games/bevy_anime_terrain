@@ -17,13 +17,20 @@ Unités : mètres. Le nord est −Z, l'est +X.
 
 | Fichiers | Rôle |
 |---|---|
-| `lib.rs` | la recette et ses valeurs toutes faites, le plugin |
+| `lib.rs` | le plugin, les modules, ce qui est public |
+| `recipe.rs` | la recette (`AnimeTerrain`), ses valeurs toutes faites, hauteur et herbe |
+| `layers.rs` | couches de plantes : maillages, milieux, ombrage |
 | `site.rs`, `landforms.rs`, `noise.rs` | hauteur et nature de chaque point |
 | `generate.rs` | construction en arrière-plan, mise à jour par zone |
 | `data.rs` | `TerrainData` : questions posées par le jeu, peinture |
 | `edits.rs` | retouches à la main, sur leur propre grille |
 | `file.rs`, `repair.rs` | fichiers `.terrain`, et remise en état d'une recette abîmée |
 | `roads.rs`, `road_plan.rs`, `road_mesh.rs` | routes : tracé, points modifiables, maillages |
+| `roads/profile.rs`, `roads/network.rs` | profil en travers, réseau dessiné au stylo |
+| `roads/map.rs`, `roads/fit.rs`, `roads/places.rs` | routes posées sur le sol : grille, hauteurs, ponts sur l'eau, bouches de tunnel, carrefours |
+| `roads/tests.rs` | tests des routes |
+| `shafts.rs`, `shaders/shafts.wesl` | rayons de soleil posés à la main |
+| `structures.rs` | ponts et tunnels : tablier, piles, voûte, portails |
 | `ground.rs`, `surroundings.rs` | maillage du sol, et du décor autour de la carte |
 | `plants.rs`, `cull.rs` | plantes : réglages, puis tri et dessin par la carte graphique |
 | `trees.rs`, `pictures.rs` | arbres fabriqués, et leur image 2D de loin |
@@ -31,6 +38,8 @@ Unités : mètres. Le nord est −Z, l'est +X.
 | `art.rs`, `horizon.rs`, `sky.rs` | textures peintes par le code, lointain, ciel |
 | `inspect.rs` | vues de contrôle (F3 dans l'éditeur) |
 | `editor/src/` | l'éditeur. Il ne fait que modifier la recette |
+| `editor/src/tools.rs`, `tools/` | outils : souris (`mouse.rs`), sculpture, sélection, raccourcis (`keys.rs`) |
+| `editor/src/ui.rs`, `ui/` | panneaux : un fichier par panneau, plus `widgets.rs`, `names.rs`, `presets.rs` |
 
 | Shader | Rôle |
 |---|---|
@@ -44,11 +53,15 @@ Unités : mètres. Le nord est −Z, l'est +X.
 ## À garder d'accord
 
 Certaines choses sont écrites deux fois. Changer l'une sans l'autre donne des images fausses,
-souvent sans erreur :
+souvent sans erreur. Les tests de `src/mirrors.rs` relisent les deux côtés des structures et
+des valeurs de `TerrainView` : ils échouent si l'un change sans l'autre. Restent à surveiller
+à la main les tons du feuillage. La liste :
 
 * `Style` dans `common.wesl` et `StyleUniform` dans `material.rs` ;
 * `LayerUniform` dans `material.rs` et sa copie dans `plant_field.wesl` ;
 * `Job` dans `plants.rs` et `cull.wesl` ;
+* `FieldUniform` dans `cull.rs` et `Field` dans `plant_field.wesl` ;
+* `RoadUniform`, `StyledView`, `InspectUniform`, `PortalUniform` et leurs shaders ;
 * les tons du feuillage : `foliage` dans `plant.wesl` et `draw_plant` dans `pictures.rs`,
   sinon un arbre change de couleur en devenant une image ;
 * les valeurs de `TerrainView` et leurs couleurs : `inspect.rs` et `inspect.wesl`.
@@ -59,6 +72,8 @@ Un nouveau réglage enregistré doit avoir une valeur par défaut, pour que les 
 cartes s'ouvrent encore.
 
 ## Tests
+
+La CI (`.github/workflows/ci.yml`) lance les trois commandes à chaque push.
 
 ```sh
 cargo test --workspace

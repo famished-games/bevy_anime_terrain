@@ -81,6 +81,7 @@ impl Filter {
                 .props
                 .get(i)
                 .is_some_and(|prop| self.has_model(&prop.asset)),
+            Selection::Shaft(_) => self.has(Kind::Props),
             Selection::Road(_) => self.has(Kind::Roads),
             Selection::Node(_) | Selection::Via(..) | Selection::Arrow(..) => {
                 self.has(Kind::RoadPoints)

@@ -75,9 +75,10 @@ Avant à gauche, après à droite : la même vue de jour et de nuit, puis par be
 | ![pluie](images/weather_rain.jpg)<br>`rain` = 0,8 | ![orage](images/weather_storm.jpg)<br>`rain` = 1, `storm` = 1 |
 | ![neige](images/weather_snow.jpg)<br>`snowfall` = 0,7, `snow_cover` = 0,9 | ![nuit de neige](images/weather_night_snow.jpg)<br>La même, de nuit |
 
-**La nuit** tombe quand `sun.y` passe sous 0. Tout bleuit et s'assombrit. Sous −3°, la
-lune se lève à l'opposé du soleil : la lumière vient alors d'elle (à 38° de haut), et le ciel
-se couvre d'étoiles. Les lampadaires des routes (`lamp_spacing`) s'allument et éclairent
+**La nuit** tombe quand `sun.y` passe sous 0. Tout bleuit et s'assombrit. Vers −3°, la
+lune prend le relais du soleil, à l'opposé : la lumière directe s'efface entre 1° et −3°, puis
+revient de la lune jusqu'à −7°, sans saut (`direct_light`). La lune se lève bas, puis monte
+jusqu'à 38° à mesure que la nuit tombe, et le ciel se couvre d'étoiles. Les lampadaires des routes (`lamp_spacing`) s'allument et éclairent
 l'asphalte sous eux. Les objets (glb) s'assombrissent eux aussi : la lumière ambiante de
 votre caméra baisse, puis revient le jour.
 

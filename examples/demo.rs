@@ -1,14 +1,19 @@
 //! Interactive demo: `cargo run --example demo`
 //!
 //! With `SHOT=file.png` in the environment, saves one picture and quits.
-//! `VIEW=x,y,z,tx,ty,tz` places the camera, `SCENE=0..8` picks the scene,
+//! `VIEW=x,y,z,tx,ty,tz` places the camera, `SCENE=0..9` picks the scene,
 //! `SIZE=1000` sets the side of the terrain in metres and `PAINT=1` digs a ring, to
-//! check painting without a mouse.
+//! check painting without a mouse. `SUN=-3` sets the height of the sun, in degrees.
+//! `PREPASS=1` gives the camera depth, normal and motion prepasses, and ambient occlusion
+//! read from them.
 
 use std::env;
 
 use bevy::{
-    core_pipeline::tonemapping::Tonemapping,
+    core_pipeline::{
+        prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass},
+        tonemapping::Tonemapping,
+    },
     diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     light::CascadeShadowConfigBuilder,
@@ -20,7 +25,7 @@ use bevy_anime_terrain::prelude::*;
 
 type Scene = (fn() -> AnimeTerrain, fn() -> AnimeTerrainStyle);
 
-const SCENES: [Scene; 9] = [
+const SCENES: [Scene; 10] = [
     (AnimeTerrain::default, AnimeTerrainStyle::meadow),
     (AnimeTerrain::default, AnimeTerrainStyle::sunny),
     (AnimeTerrain::default, AnimeTerrainStyle::autumn),
@@ -30,6 +35,7 @@ const SCENES: [Scene; 9] = [
     (AnimeTerrain::mountains, AnimeTerrainStyle::alpine),
     (AnimeTerrain::islands, AnimeTerrainStyle::coast),
     (AnimeTerrain::winter, AnimeTerrainStyle::winter),
+    (bridges, AnimeTerrainStyle::sunny),
 ];
 const ROADS: usize = 5;
 /// The first scenes share their terrain, and only differ by their style.
@@ -95,6 +101,44 @@ fn roads() -> AnimeTerrain {
     }
 }
 
+/// A river in a valley, then a ridge: a bridge, a tunnel, and a road that crosses the
+/// river on a bridge of its own.
+fn bridges() -> AnimeTerrain {
+    let country = RoadProfile::country();
+    let mut roads = RoadNetwork::default();
+    let west = RoadEnd::new(Vec2::new(-128.0, 0.0), Vec2::X, country);
+    roads
+        .road(west)
+        .straight(53.0)
+        .bridge(|bridge| bridge.straight(70.0))
+        .straight(25.0)
+        .tunnel(|tunnel| tunnel.straight(40.0).left(20.0, 120.0))
+        .straight(40.0);
+    // Over the water only: the bridge comes by itself.
+    let north = RoadEnd::new(Vec2::new(-128.0, 70.0), Vec2::X, RoadProfile::lane());
+    roads.road(north).straight(110.0);
+
+    let height = |p: Vec2| {
+        let valley = 10.0 * (1.0 - smoothstep(12.0, 28.0, (p.x + 40.0).abs()));
+        let ridge = 30.0 * (1.0 - smoothstep(8.0, 50.0, (p.x - 62.0).abs()));
+        let hills = (p.x * 0.05).sin() * (p.y * 0.04).cos() * 1.5;
+        4.0 - valley + ridge + hills
+    };
+    AnimeTerrain {
+        size: Vec2::splat(260.0),
+        height: HeightSource::Function(std::sync::Arc::new(height)),
+        water_level: Some(-2.0),
+        grass: GrassSource::Everywhere,
+        roads,
+        ..default()
+    }
+}
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 #[derive(Resource)]
 struct CurrentScene {
     index: usize,
@@ -110,8 +154,22 @@ impl CurrentScene {
         } else {
             scene.size.x
         };
+        let mut light_shafts = scene.light_shafts.clone();
+        if self.index < MEADOWS {
+            // Sunlight through a gap, by the cube.
+            light_shafts.extend([
+                LightShaft::new(Vec2::new(-2.0, 2.0)),
+                LightShaft {
+                    radius: 2.5,
+                    length: 22.0,
+                    seed: 1,
+                    ..LightShaft::new(Vec2::new(9.0, -4.0))
+                },
+            ]);
+        }
         AnimeTerrain {
             size: Vec2::splat(self.size.max(least)),
+            light_shafts,
             ..scene
         }
     }
@@ -148,7 +206,11 @@ fn main() {
         AnimeTerrainPlugin,
     ))
     .add_systems(Startup, setup)
-    .add_systems(Update, (walk, orbit, paint, keys, place_cube, show_fps));
+    .add_systems(Update, (walk, orbit, paint, keys, place_cube, show_fps))
+    .add_systems(
+        PostUpdate,
+        add_prepass.run_if(resource_exists::<PrepassCheck>),
+    );
     if let Some(path) = shot {
         app.insert_resource(Shot(path))
             .add_systems(Update, take_shot);
@@ -199,7 +261,11 @@ fn setup(
         .unwrap_or(SIZES[0]);
     let current = CurrentScene { index: scene, size };
     commands.insert_resource(ClearColor(current.style().haze));
-    commands.spawn((current.terrain(), current.style()));
+    let mut style = current.style();
+    if let Some(height) = env::var("SUN").ok().and_then(|s| s.parse().ok()) {
+        style.sun.y = height;
+    }
+    commands.spawn((current.terrain(), style));
     commands.insert_resource(current);
 
     commands.spawn((
@@ -249,6 +315,9 @@ fn setup(
         },
         orbit,
     ));
+    if env::var("PREPASS").is_ok() {
+        commands.insert_resource(PrepassCheck);
+    }
 
     if env::var("SHOT").is_err() {
         commands.spawn((
@@ -256,7 +325,7 @@ fn setup(
                 "Left click: grow grass    Shift + left click: dig a path\n\
                  Right drag: orbit    Middle drag, arrows: move    Wheel: zoom\n\
                  1 2 3: meadows    4: poppies    5: battlefield\n\
-                 6: roads    7: mountains    8: islands    9: winter\n\
+                 6: roads    7: mountains    8: islands    9: winter    0: bridges and tunnels\n\
                  R: new terrain    G: size of the terrain (100 m, 1 km, 3 km)",
             ),
             Node {
@@ -370,9 +439,9 @@ fn keys(
     if keyboard.just_pressed(KeyCode::KeyR) {
         terrain.seed += 1;
     }
-    use KeyCode::{Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9};
+    use KeyCode::{Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9};
     let digits = [
-        Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9,
+        Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9, Digit0,
     ];
     let previous = current.index;
     let resize = keyboard.just_pressed(KeyCode::KeyG);
@@ -423,6 +492,22 @@ fn show_fps(diagnostics: Res<DiagnosticsStore>, mut text: Single<&mut Text, With
 
 #[derive(Resource)]
 struct Shot(String);
+
+/// See `PREPASS` above.
+#[derive(Resource)]
+struct PrepassCheck;
+
+fn add_prepass(mut commands: Commands, cameras: Query<Entity, Added<Camera3d>>) {
+    for camera in &cameras {
+        commands.entity(camera).insert((
+            DepthPrepass,
+            NormalPrepass,
+            MotionVectorPrepass,
+            Msaa::Off,
+            bevy::pbr::ScreenSpaceAmbientOcclusion::default(),
+        ));
+    }
+}
 
 fn take_shot(
     mut commands: Commands,

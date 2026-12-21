@@ -125,6 +125,11 @@ pub fn draw(
             }
         }
     }
+    if editor.tool == Tool::Shafts || editor.tool == Tool::Select && shown(Kind::Props) {
+        for shaft in &map.light_shafts {
+            pen.handle(shaft.position, QUIET);
+        }
+    }
     if matches!(editor.tool, Tool::Select | Tool::Road) && shown(Kind::RoadPoints) {
         for node in &plan.nodes {
             pen.handle(node.position, ROAD);
@@ -147,6 +152,10 @@ pub fn draw(
             if i < plan.roads.len() =>
         {
             pen.road(plan, i, ACCENT);
+        }
+        Selection::Shaft(i) if i < map.light_shafts.len() => {
+            let shaft = &map.light_shafts[i];
+            pen.ring(shaft.position, shaft.radius, ACCENT);
         }
         Selection::Prop(i) if i < map.props.len() => {
             let prop = &map.props[i];

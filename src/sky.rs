@@ -37,6 +37,16 @@ impl Material for SkyMaterial {
     fn alpha_mode(&self) -> AlphaMode {
         AlphaMode::Mask(0.5)
     }
+
+    // Its triangle is in clip space: drawn as a mesh, it would stand near the origin and
+    // hide the ground from the depth prepass.
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
 }
 
 /// A triangle larger than the screen, already in clip space.

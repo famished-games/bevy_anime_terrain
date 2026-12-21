@@ -1,6 +1,7 @@
 //! Draws the plants. For each camera, the CPU lists the chunks in view, a compute
 //! shader places their plants and keeps those that can be seen, then one indirect draw
 //! per mesh draws the survivors. Trees go through it once more for each shadow map.
+//! A camera with a depth prepass gets them in it too, drawn by the same vertex shader.
 
 use std::{borrow::Cow, mem, sync::Arc};
 
@@ -9,6 +10,10 @@ use bevy::{
     core_pipeline::{
         Core3d, Core3dSystems,
         core_3d::{CORE_3D_DEPTH_FORMAT, Opaque3d, Opaque3dBatchSetKey, Opaque3dBinKey},
+        prepass::{
+            Opaque3dPrepass, OpaqueNoLightmap3dBatchSetKey, OpaqueNoLightmap3dBinKey,
+            prepass_target_descriptors,
+        },
     },
     ecs::{
         query::ROQueryItem,
@@ -16,8 +21,9 @@ use bevy::{
     },
     mesh::{Indices, MeshVertexBufferLayouts, PrimitiveTopology, VertexBufferLayout},
     pbr::{
-        MeshPipeline, MeshPipelineKey, MeshPipelineSystems, SetMeshViewBindGroup,
-        SetMeshViewBindingArrayBindGroup, ShadowView, ViewKeyCache, ViewLightEntities,
+        MeshPipeline, MeshPipelineKey, MeshPipelineSystems, PrepassPipeline, SetMeshViewBindGroup,
+        SetMeshViewBindingArrayBindGroup, SetPrepassViewBindGroup, SetPrepassViewEmptyBindGroup,
+        ShadowView, ViewKeyCache, ViewKeyPrepassCache, ViewLightEntities,
     },
     platform::collections::{HashMap, HashSet},
     prelude::*,
@@ -71,21 +77,25 @@ pub(crate) fn plugin(app: &mut App) {
         .init_resource::<ExtractedLayers>()
         .init_resource::<PlantBuffers>()
         .add_render_command::<Opaque3d, DrawPlantLayer>()
+        .add_render_command::<Opaque3dPrepass, DrawPlantPrepass>()
         .add_systems(RenderStartup, init_pipeline.after(MeshPipelineSystems))
         .add_systems(ExtractSchedule, extract_layers)
         .add_systems(
             Render,
             (
-                queue_plants.in_set(RenderSystems::Queue),
+                (queue_plants, queue_prepass).in_set(RenderSystems::Queue),
                 prepare_plants.in_set(RenderSystems::PrepareBindGroups),
             ),
         )
         .add_systems(
             Core3d,
-            (cull_plants, draw_shadows)
-                .chain()
-                .after(Core3dSystems::Prepass)
-                .before(Core3dSystems::MainPass),
+            (
+                // The prepass needs the plants already placed.
+                cull_plants.before(Core3dSystems::Prepass),
+                draw_shadows
+                    .after(Core3dSystems::Prepass)
+                    .before(Core3dSystems::MainPass),
+            ),
         );
 }
 
@@ -144,6 +154,8 @@ struct PlantPipeline {
     shadow: CachedRenderPipelineId,
     /// With holes or not, then whether the shader needs the triangles.
     draw: HashMap<(MeshPipelineKey, bool, bool), CachedRenderPipelineId>,
+    /// For the depth prepass: with holes or not.
+    prepass: HashMap<(MeshPipelineKey, bool), CachedRenderPipelineId>,
 }
 
 fn init_pipeline(
@@ -242,6 +254,7 @@ fn init_pipeline(
         cull,
         shadow,
         draw: default(),
+        prepass: default(),
     });
 }
 
@@ -306,6 +319,149 @@ impl PlantPipeline {
         let id = cache.queue_render_pipeline(pipeline);
         self.draw.insert((view_key, holes, triangles), id);
         Some(id)
+    }
+}
+
+impl PlantPipeline {
+    /// The pipeline of the depth prepass, with the targets Bevy gives to this view: the
+    /// same as in `PrepassPipeline::specialize`.
+    fn prepass_pipeline(
+        &mut self,
+        prepass: &PrepassPipeline,
+        view_key: MeshPipelineKey,
+        holes: bool,
+        cache: &PipelineCache,
+    ) -> CachedRenderPipelineId {
+        let normals = view_key.contains(MeshPipelineKey::NORMAL_PREPASS);
+        let motion = view_key.contains(MeshPipelineKey::MOTION_VECTOR_PREPASS);
+        let key = view_key
+            & (MeshPipelineKey::NORMAL_PREPASS
+                | MeshPipelineKey::MOTION_VECTOR_PREPASS
+                | MeshPipelineKey::MSAA_RESERVED_BITS);
+        *self.prepass.entry((key, holes)).or_insert_with(|| {
+            let mut shader_defs: Vec<bevy::shader::ShaderDefVal> = Vec::new();
+            if normals {
+                shader_defs.push("NORMAL_PREPASS".into());
+            }
+            if motion {
+                shader_defs.push("MOTION_VECTOR_PREPASS".into());
+            }
+            let mut targets = prepass_target_descriptors(normals, motion, false);
+            if targets.iter().all(Option::is_none) {
+                targets.clear();
+            }
+            let entry = match (holes, targets.is_empty()) {
+                (true, true) => Some("prepass_depth_cutout"),
+                (true, false) => Some("prepass_cutout"),
+                (false, false) => Some("prepass_fragment"),
+                // Depth only: no fragment shader at all.
+                (false, true) => None,
+            };
+            let view_layout = if motion {
+                prepass.view_layout_motion_vectors.clone()
+            } else {
+                prepass.view_layout_no_motion_vectors.clone()
+            };
+            cache.queue_render_pipeline(RenderPipelineDescriptor {
+                label: Some("plant prepass".into()),
+                layout: vec![
+                    view_layout,
+                    prepass.empty_layout.clone(),
+                    self.draw_layout.clone(),
+                ],
+                vertex: VertexState {
+                    shader: self.shader.clone(),
+                    shader_defs: shader_defs.clone(),
+                    entry_point: Some("prepass_vertex".into()),
+                    buffers: vec![vertex_layout()],
+                    ..default()
+                },
+                fragment: entry.map(|entry| FragmentState {
+                    shader: self.shader.clone(),
+                    shader_defs,
+                    entry_point: Some(entry.into()),
+                    targets,
+                    ..default()
+                }),
+                primitive: PrimitiveState {
+                    cull_mode: None,
+                    ..default()
+                },
+                // The same as those of Bevy, in prepass/mod.rs.
+                depth_stencil: Some(DepthStencilState {
+                    format: CORE_3D_DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::GreaterEqual),
+                    stencil: default(),
+                    bias: default(),
+                }),
+                multisample: MultisampleState {
+                    count: view_key.msaa_samples(),
+                    ..default()
+                },
+                ..default()
+            })
+        })
+    }
+}
+
+type DrawPlantPrepass = (
+    SetItemPipeline,
+    SetPrepassViewBindGroup<0>,
+    SetPrepassViewEmptyBindGroup<1>,
+    DrawPlants,
+);
+
+/// Adds one item per layer to the depth prepass of each view that has one.
+#[allow(clippy::too_many_arguments)]
+fn queue_prepass(
+    mut pipeline: ResMut<PlantPipeline>,
+    prepass: Res<PrepassPipeline>,
+    cache: Res<PipelineCache>,
+    keys: Res<ViewKeyPrepassCache>,
+    layers: Res<ExtractedLayers>,
+    draw_functions: Res<DrawFunctions<Opaque3dPrepass>>,
+    mut phases: ResMut<ViewBinnedRenderPhases<Opaque3dPrepass>>,
+    views: Query<(&ExtractedView, Option<&RenderLayers>)>,
+    mut queued: Local<HashSet<(RetainedViewEntity, MainEntity)>>,
+) {
+    for (view, entity) in queued.drain() {
+        if let Some(phase) = phases.get_mut(&view) {
+            phase.remove(entity);
+        }
+    }
+    let draw_function = draw_functions.read().id::<DrawPlantPrepass>();
+    for (view, render_layers) in &views {
+        let id = view.retained_view_entity;
+        let (Some(phase), Some(key)) = (phases.get_mut(&id), keys.get(&id)) else {
+            continue;
+        };
+        // The plants are drawn forward: they have nothing to give a deferred G-buffer.
+        if key.contains(MeshPipelineKey::DEFERRED_PREPASS) {
+            continue;
+        }
+        if !render_layers.is_none_or(|layers| layers.intersects(&RenderLayers::default())) {
+            continue;
+        }
+        for (entity, layer) in &layers.0 {
+            let holes = layer.layer.picture.is_some() || layer.layer.shared.meshes.cards;
+            let pipeline = pipeline.prepass_pipeline(&prepass, *key, holes, &cache);
+            phase.add(
+                OpaqueNoLightmap3dBatchSetKey {
+                    draw_function,
+                    pipeline,
+                    material_bind_group_index: None,
+                    slabs: MeshSlabs::default(),
+                },
+                OpaqueNoLightmap3dBinKey {
+                    asset_id: AssetId::<Mesh>::default().untyped(),
+                },
+                (Entity::PLACEHOLDER, *entity),
+                InputUniformIndex::default(),
+                BinnedRenderPhaseType::NonMesh,
+            );
+            queued.insert((id, *entity));
+        }
     }
 }
 

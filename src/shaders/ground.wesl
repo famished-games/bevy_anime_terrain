@@ -20,6 +20,29 @@ enable primitive_index;
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var rock: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(7) var rock_sampler: sampler;
 
+// Mirrors `PortalUniform` in material.rs.
+struct Portals {
+    count: vec4<u32>,
+    boxes: array<vec4<f32>, 32>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(8) var<uniform> portals: Portals;
+
+// Whether a point of the ground is in the mouth of a tunnel, where it must open: behind
+// its front wall, under its vault.
+fn in_mouth(position: vec3<f32>) -> bool {
+    for (var i = 0u; i < portals.count.x; i++) {
+        let a = portals.boxes[2u * i];
+        let b = portals.boxes[2u * i + 1u];
+        let local = position - a.xyz;
+        let along = dot(local.xz, b.xy);
+        let across = abs(dot(local.xz, vec2<f32>(-b.y, b.x)));
+        if (along > 0.05 && along < b.w && across < a.w && local.y > -1.5 && local.y < b.z) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Same as `DEEPEST` in data.rs.
 const DEEPEST: f32 = 12.0;
 
@@ -206,6 +229,10 @@ fn fragment(
     var map = textureSample(map_texture, map_sampler, in.uv);
     var cover = textureSample(surface_texture, map_sampler, in.uv);
     let position = in.world_position.xyz;
+    // Like the water level, in the space of the terrain, which stays where it is.
+    if (in_mouth(position)) {
+        discard;
+    }
     var normal = decode_normal(map);
     // Beyond the border: see surroundings.rs.
     let beyond = max(abs(in.uv.x - 0.5), abs(in.uv.y - 0.5)) - 0.5;

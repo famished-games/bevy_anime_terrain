@@ -1,4 +1,5 @@
 //! Meshes and material of the roads: asphalt, sidewalks, islands, signs, lamps and guard rails.
+//! Bridges and tunnels are in structures.rs.
 
 use std::f32::consts::TAU;
 
@@ -17,9 +18,10 @@ use crate::{
     inspect::TriangleKey,
     material::StyleUniform,
     roads::{
-        CURB, CenterLine, ISLAND_CURB, Mark, NodeKind, Place, RoadMap, RoadProfile, Side, Track,
-        right_of,
+        CURB, CenterLine, ISLAND_CURB, Mark, NodeKind, Place, RoadMap, RoadProfile, Side,
+        Structure, Track, right_of,
     },
+    structures,
 };
 
 const ROAD_SHADER: &str = "embedded://bevy_anime_terrain/shaders/road.wesl";
@@ -114,7 +116,7 @@ pub(crate) struct RoadPart {
 
 /// What a surface is made of. Same numbers in road.wesl.
 #[derive(Clone, Copy, PartialEq)]
-enum Matter {
+pub(crate) enum Matter {
     /// UV: metres from the centre line and from the start; UV_B.x: metres to the end.
     Road = 0,
     /// UV.x: metres from the edge.
@@ -127,17 +129,17 @@ enum Matter {
 }
 
 #[derive(Clone, Copy)]
-struct Vertex {
-    p: Vec3,
-    normal: Vec3,
-    uv: Vec2,
-    to_end: f32,
+pub(crate) struct Vertex {
+    pub p: Vec3,
+    pub normal: Vec3,
+    pub uv: Vec2,
+    pub to_end: f32,
     /// Depends on the matter, which is the last component.
-    data: Vec4,
+    pub data: Vec4,
 }
 
 #[derive(Default)]
-struct Builder {
+pub(crate) struct Builder {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
@@ -157,7 +159,7 @@ impl Builder {
     }
 
     /// Sweeps a cross-section, made of separate segments: two vertices for each.
-    fn sweep(&mut self, rows: &[Vec<Vertex>]) {
+    pub(crate) fn sweep(&mut self, rows: &[Vec<Vertex>]) {
         let mut previous: Option<Vec<u32>> = None;
         for row in rows {
             let row: Vec<u32> = row.iter().map(|v| self.add(*v)).collect();
@@ -176,7 +178,7 @@ impl Builder {
     }
 
     /// A flat convex shape of a single colour.
-    fn fan(&mut self, points: &[Vec3], normal: Vec3, color: Vec3) {
+    pub(crate) fn fan(&mut self, points: &[Vec3], normal: Vec3, color: Vec3) {
         let first = self.positions.len() as u32;
         for p in points {
             self.add(Vertex {
@@ -192,7 +194,7 @@ impl Builder {
         }
     }
 
-    fn cuboid(&mut self, center: Vec3, axes: [Vec3; 3], color: Vec3) {
+    pub(crate) fn cuboid(&mut self, center: Vec3, axes: [Vec3; 3], color: Vec3) {
         for i in 0..3 {
             let (n, u, v) = (axes[i], axes[(i + 1) % 3], axes[(i + 2) % 3]);
             for n in [n, -n] {
@@ -251,15 +253,15 @@ impl FromAngle for Vec3 {
     }
 }
 
-fn flat(v: Vec2) -> Vec3 {
+pub(crate) fn flat(v: Vec2) -> Vec3 {
     Vec3::new(v.x, 0.0, v.y)
 }
 
-fn at(p: Vec2, height: f32) -> Vec3 {
+pub(crate) fn at(p: Vec2, height: f32) -> Vec3 {
     Vec3::new(p.x, height, p.y)
 }
 
-fn rgb(r: u8, g: u8, b: u8) -> Vec3 {
+pub(crate) fn rgb(r: u8, g: u8, b: u8) -> Vec3 {
     Color::srgb_u8(r, g, b).to_linear().to_vec3()
 }
 
@@ -324,7 +326,24 @@ pub(crate) fn road_parts(map: &RoadMap) -> Vec<RoadPart> {
                 stands: true,
             }));
         }
+        // Bridges and tunnels cast their shadows.
+        let mut builder = Builder::default();
+        structures::structures(&mut builder, map, track);
+        parts.extend(builder.build().map(|mesh| RoadPart {
+            road: default(),
+            mesh,
+            stands: true,
+        }));
     }
+    let mut builder = Builder::default();
+    for portal in &map.portals {
+        structures::front_wall(&mut builder, portal);
+    }
+    parts.extend(builder.build().map(|mesh| RoadPart {
+        road: default(),
+        mesh,
+        stands: true,
+    }));
     for place in &map.places {
         let mut builder = Builder::default();
         pavement(&mut builder, map, place);
@@ -575,8 +594,12 @@ fn lamps(
     let number = |i: usize| (track.knots[i].along / spacing + 0.5) as u32;
     for i in range.skip(1) {
         let along = track.knots[i].along;
-        // Clear of the junctions.
-        if number(i) == number(i - 1) || along < 12.0 || length - along < 12.0 {
+        // Clear of the junctions, and out of the tunnels.
+        let tunnel = track
+            .spans
+            .iter()
+            .any(|span| span.kind == Structure::Tunnel && span.from <= i && i <= span.to);
+        if number(i) == number(i - 1) || along < 12.0 || length - along < 12.0 || tunnel {
             continue;
         }
         let right = if number(i) % 2 == 0 { 1.0 } else { -1.0 };

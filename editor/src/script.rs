@@ -86,6 +86,7 @@ fn code(name: &str) -> (KeyCode, Key) {
         "6" => (KeyCode::Digit6, Key::Character("6".into())),
         "7" => (KeyCode::Digit7, Key::Character("7".into())),
         "8" => (KeyCode::Digit8, Key::Character("8".into())),
+        "9" => (KeyCode::Digit9, Key::Character("9".into())),
         // As on a French keyboard, where Z is at the place of W.
         "z" => (KeyCode::KeyW, Key::Character("z".into())),
         "y" => (KeyCode::KeyY, Key::Character("y".into())),

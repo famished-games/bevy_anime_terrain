@@ -113,6 +113,13 @@ impl AnimeTerrain {
             keep(&mut prop.yaw, -1e3, 1e3, 0.0);
             keep(&mut prop.scale, 0.001, 1e4, 1.0);
         }
+        for shaft in &mut self.light_shafts {
+            keep2(&mut shaft.position, FAR);
+            keep(&mut shaft.lift, -HIGH, HIGH, 0.0);
+            keep(&mut shaft.radius, 0.05, 1e3, 4.0);
+            keep(&mut shaft.length, 0.5, 1e4, 40.0);
+            keep(&mut shaft.strength, 0.0, 100.0, 1.0);
+        }
         repair_network(&mut self.roads);
         self.road_plan.repair();
     }

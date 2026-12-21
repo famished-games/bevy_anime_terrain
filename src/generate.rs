@@ -22,7 +22,7 @@ use crate::{
     edits::EditGrid,
     ground::{GroundTile, water_mesh},
     inspect::TerrainView,
-    material::{GroundMaterial, LayerUniform, StyleUniform},
+    material::{GroundMaterial, LayerUniform, PortalUniform, StyleUniform},
     pictures,
     plants::{self, LEVELS, LayerData, LayerMeshes, PlantGrid, PlantLayer, PlantLibrary, Shapes},
     road_mesh::{RoadMaterial, RoadPart, RoadUniform, road_parts},
@@ -129,6 +129,7 @@ impl Changes {
             road_plan: new.road_plan.clone(),
             layers: new.layers.clone(),
             props: new.props.clone(),
+            light_shafts: new.light_shafts.clone(),
             ..old.clone()
         };
         if same != *new {
@@ -359,6 +360,7 @@ pub(crate) fn finish_builds(
                 surfaces: surfaces.clone(),
                 paint: art.paint.clone(),
                 rock: art.rock.clone(),
+                portals: PortalUniform::new(data.roads.as_deref()),
             });
             let sky = sky_materials.add(SkyMaterial {
                 style: StyleUniform::new(style, &data, *view),
@@ -500,6 +502,9 @@ pub(crate) fn finish_builds(
         };
         let uniform = StyleUniform::new(style, data, *view);
         if let Some((_, parts)) = roads {
+            if let Some(mut material) = ground_materials.get_mut(&assets.ground) {
+                material.portals = PortalUniform::new(data.roads.as_deref());
+            }
             for part in assets.road_parts.drain(..) {
                 commands.entity(part).despawn();
             }

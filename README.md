@@ -9,6 +9,14 @@ Plugin Bevy 0.20 pour générer des terrains d'herbe au style anime, d'après le
 cargo run --example demo
 ```
 
+Les cartes faites avec l'éditeur, dans `assets/maps`, avec leurs rayons de soleil :
+
+```
+cargo run --example map                 # example
+cargo run --example map -- arboretum
+cargo run --example map -- stelvio
+```
+
 | Commande | Effet |
 |---|---|
 | Clic gauche | faire pousser l'herbe |
@@ -153,6 +161,13 @@ fn setup(mut commands: Commands) {
   `height_at` et `raycast` n'en savent rien. Pas sur une mer, ni sans `horizon`.
 * **Lumière** : `sun` (direction et hauteur), `warmth`, `shade_light`, `backlight`, `glow`,
   `rays`. Changez `sun.y` petit à petit pour faire tomber le soir.
+* **Rayons de soleil** (`light_shafts`) : des faisceaux qui descendent du soleil jusqu'à
+  l'endroit choisi, `LightShaft::new(Vec2::new(10.0, -4.0))`, avec largeur, longueur,
+  intensité et nombre de rayons. Ils suivent le soleil, brillent surtout à contre-jour,
+  pâlissent sous les nuages et la pluie, et s'éteignent la nuit. Dans l'éditeur : outil 9.
+* **Prepass** : avec `DepthPrepass`, `NormalPrepass` ou `MotionVectorPrepass` sur la caméra,
+  l'herbe, les fleurs et les arbres y sont dessinés, pour la SSAO et les autres effets qui
+  les lisent. Pas avec `DeferredPrepass` : les plantes sont dessinées en forward.
 
 Une fois le terrain construit, son entité reçoit un `TerrainData`, en coordonnées
 locales au terrain :
@@ -203,6 +218,7 @@ commands.spawn(AnimeTerrain { size: Vec2::splat(250.0), roads: routes, ..default
 | `roundabout(rayon, [...])` | rond-point, avec un îlot planté |
 | `dead_end(rayon)` | cul-de-sac avec aire de retournement |
 | `stop` | fin provisoire, à reprendre avec `road` |
+| `bridge(\|p\| ...)`, `tunnel(\|p\| ...)` | pont, tunnel : les morceaux dessinés dans la fonction |
 
 * **Types de route** (`RoadProfile`) : `country`, `street` (trottoirs, passages piétons,
   lampadaires), `avenue` (4 voies), `lane` (une voie), ou vos propres valeurs. On en change
@@ -212,6 +228,17 @@ commands.spawn(AnimeTerrain { size: Vec2::splat(250.0), roads: routes, ..default
   `street` et `avenue` n'en ont pas. Elles s'arrêtent aux carrefours.
 * Stops, cédez-le-passage et panneaux se placent tout seuls : la voie la plus droite
   d'un carrefour est prioritaire. `drive_on_left` et `hide_signs` sont sur `RoadNetwork`.
+* **Ponts et tunnels** : `.bridge(|p| p.straight(60.0))`, `.tunnel(|p| p.straight(40.0).left(20.0, 120.0))`.
+  La route y va d'un bout à l'autre en pente régulière, sans toucher au terrain : la vallée
+  reste sous le pont, la montagne au-dessus du tunnel. Un pont a son tablier, ses piles et
+  ses glissières. Une route sur l'eau devient un pont toute seule. Un tunnel commence là où
+  la montagne couvre sa voûte : avant, la route arrive en tranchée jusqu'au portail. Dans un
+  tunnel, `height_at` donne le dessus de la montagne. Démo : touche 0.
+
+  | | | |
+  |---|---|---|
+  | ![pont](docs/images/bridge.jpg) | ![tunnel](docs/images/tunnel.jpg) | ![dans le tunnel](docs/images/tunnel_inside.jpg) |
+
 * Une sortie inutilisée est refermée. Deux routes ne doivent se croiser qu'à un carrefour,
   sinon un avertissement s'affiche.
 * Couleurs : `asphalt`, `asphalt_shadow`, `road_lines` et `sidewalk` du style.
@@ -284,9 +311,11 @@ triangles. L'UV.x choisit la couleur : 0 = herbe, 0,5 = `center` (cœur, fil de 
 
 ## Limites
 
-* Pas de ponts ni de tunnels : sur l'eau, une route passe sur une digue.
 * Les lampadaires n'éclairent que l'asphalte : ni trottoirs, ni herbe, ni objets.
-* Au passage du soleil à la lune (−3°), la lumière change d'un coup de côté.
+* L'éditeur ne dessine pas encore de ponts ni de tunnels : seuls ceux sur l'eau, automatiques,
+  y apparaissent. Dans le code, `bridge` et `tunnel`.
+* Au plus 16 bouches de tunnel ouvrent le sol d'un terrain.
+* Dans le prepass, les vecteurs de mouvement des plantes ne suivent que la caméra, pas le vent.
 * Pas de fenêtres éclairées la nuit.
 * La pluie et la neige ne tombent que près de la caméra (une boîte d'environ 30 m) et
   passent à travers les toits.
@@ -294,5 +323,4 @@ triangles. L'UV.x choisit la couleur : 0 = herbe, 0,5 = `center` (cœur, fil de 
 * Les rayons ne se voient que si le soleil est dans l'image, ou juste à côté.
 * Seule la première `DirectionalLight` éclaire le terrain.
 * L'herbe reçoit les ombres mais n'en projette pas (comme dans le tutoriel).
-* Elle est absente du depth prepass, donc des effets qui en dépendent (SSAO…).
 * Pas de collisions physiques : utilisez `height_at`.

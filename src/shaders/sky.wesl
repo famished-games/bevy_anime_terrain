@@ -91,12 +91,16 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     var color = mix(haze, zenith,
         smoothstep(0.0, 0.62, up + (wisps.r - 0.5) * 0.035 * smoothstep(0.02, 0.3, up)));
     let facing = max(dot(way, to_sun), 0.0);
-    color += tint * (pow(facing, 6.0) * 0.07 + pow(facing, 60.0) * 0.16);
+    // Both fade while the sun hands over to the moon.
+    let direct = 1.0 - style.moon.y;
+    color += tint * (pow(facing, 6.0) * 0.07 + pow(facing, 60.0) * 0.16) * direct;
     // The sun itself is brighter than white: that is where rays.wesl finds it.
-    let warmth = style.light.w * (1.0 - night) * (1.0 - overcast);
+    let warmth = style.light.w * (1.0 - night) * (1.0 - overcast) * (1.0 - style.moon.x) * direct;
     color += tint * (pow(facing, 900.0) * 0.7 + smoothstep(0.99955, 0.9997, facing) * 1.5) * warmth;
     // At night, the light is the moon's: a large pale disk, and stars.
     let moonish = smoothstep(0.3, 0.6, night) * (1.0 - overcast * 0.85);
+    // Only the moon has a disk: before it rises, the light is still the sun's.
+    let moon_disk = moonish * style.moon.x * direct;
     if (moonish > 0.0) {
         // Clouds hide them, even where their edge is still soft.
         let clear = 1.0 - smoothstep(0.02, 0.3, cloud.a) * f32(height < 1.0);
@@ -116,8 +120,8 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         let on = vec2<f32>(dot(way, side), dot(way, cross(side, to_sun))) * 55.0;
         let seas = smoothstep(0.45, 0.6, value_noise(on * 3.0 + 4.0) * 0.6 + value_noise(on * 7.0) * 0.4);
         let moon = vec3<f32>(0.95, 0.94, 0.86) * mix(0.95, 0.68, seas);
-        color += vec3<f32>(0.45, 0.52, 0.72) * (pow(facing, 2000.0) * 0.14 + pow(facing, 200.0) * 0.05) * moonish;
-        color = mix(color, moon, disk * moonish);
+        color += vec3<f32>(0.45, 0.52, 0.72) * (pow(facing, 2000.0) * 0.14 + pow(facing, 200.0) * 0.05) * moon_disk;
+        color = mix(color, moon, disk * moon_disk);
     }
     let amount = style.sky.a;
     let thin = smoothstep(0.5, 0.72, veil.b * 0.65 + wisps.r * 0.35 + (amount - 0.5) * 0.3);

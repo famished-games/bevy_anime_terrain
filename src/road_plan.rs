@@ -725,6 +725,7 @@ impl RoadPlan {
                 points: line,
                 start: joints[i][0],
                 end: joints[i][1],
+                spans: Vec::new(),
             });
         }
         (network, too_short)

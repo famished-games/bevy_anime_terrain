@@ -51,6 +51,9 @@ struct Style {
     weather: vec4<f32>,
     // snow lying, how much the clouds hide the sky, gusts
     cover: vec4<f32>,
+    // 1 if the light is the moon's, then how much of the direct light is missing: it fades
+    // out and back in while the sun hands over to the moon, see light.rs
+    moon: vec4<f32>,
 }
 
 // Which flash of lightning it is, and how bright it is now: 0 most of the time.
@@ -75,7 +78,7 @@ fn lightning_at(style: Style) -> vec2<f32> {
 
 // What the direct light of the sun is worth under the clouds.
 fn clouded(style: Style) -> f32 {
-    return 1.0 - style.cover.y * 0.8;
+    return (1.0 - style.cover.y * 0.8) * (1.0 - style.moon.y);
 }
 
 // Night, grey weather and lightning, over any colour of the scene.
