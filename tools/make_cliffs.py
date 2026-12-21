@@ -1,5 +1,6 @@
 """Makes `assets/maps/falaises.terrain`: white chalk cliffs over a beach, green downs and
-sheep, and the little sheep model `assets/props/sheep.glb`. Only needs Python.
+sheep, and the little sheep model `assets/props/sheep.glb`, with what the sea leaves on
+the beach: shells, starfish, seaweed and driftwood, in `assets/plants`. Only needs Python.
 
     python tools/make_cliffs.py
 
@@ -48,6 +49,21 @@ def box(center, size):
 
 def write_glb(path, parts):
     """`parts`: (colour as "RRGGBB", boxes as (center, size)). One primitive per colour."""
+    shapes = []
+    for hex_color, boxes in parts:
+        positions, normals, indices = [], [], []
+        for center, size in boxes:
+            p, n, i = box(center, size)
+            indices += [len(positions) + k for k in i]
+            positions += p
+            normals += n
+        shapes.append((None, hex_color, positions, normals, indices))
+    write_shapes(path, "sheep", shapes)
+
+
+def write_shapes(path, name, parts):
+    """`parts`: (material name or None, colour as "RRGGBB", positions, normals, indices).
+    A material called `tint` or `center` takes the colours of the layer instead."""
     blob, views, accessors, primitives, materials = bytearray(), [], [], [], []
 
     def add(data, target, kind, form, count, extra):
@@ -59,13 +75,7 @@ def write_glb(path, parts):
                           "type": kind, **extra})
         return len(accessors) - 1
 
-    for hex_color, boxes in parts:
-        positions, normals, indices = [], [], []
-        for center, size in boxes:
-            p, n, i = box(center, size)
-            indices += [len(positions) + k for k in i]
-            positions += p
-            normals += n
+    for material_name, hex_color, positions, normals, indices in parts:
         low = [min(p[k] for p in positions) for k in range(3)]
         high = [max(p[k] for p in positions) for k in range(3)]
         flat = lambda values: b"".join(struct.pack("<3f", *v) for v in values)  # noqa: E731
@@ -77,14 +87,17 @@ def write_glb(path, parts):
         r, g, b = (int(hex_color[k:k + 2], 16) / 255 for k in (0, 2, 4))
         # glTF colours are linear.
         linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in (r, g, b)]
-        materials.append({"pbrMetallicRoughness": {"baseColorFactor": linear + [1.0], "metallicFactor": 0.0,
-                                                   "roughnessFactor": 1.0}})
+        material = {"pbrMetallicRoughness": {"baseColorFactor": linear + [1.0], "metallicFactor": 0.0,
+                                             "roughnessFactor": 1.0}}
+        if material_name:
+            material = {"name": material_name, **material}
+        materials.append(material)
         primitives.append({"attributes": attributes, "indices": index, "material": len(materials) - 1})
     while len(blob) % 4:
         blob.append(0)
     document = {
         "asset": {"version": "2.0", "generator": "tools/make_cliffs.py"},
-        "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "name": "sheep"}],
+        "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "name": name}],
         "meshes": [{"primitives": primitives}], "materials": materials,
         "accessors": accessors, "bufferViews": views, "buffers": [{"byteLength": len(blob)}],
     }
@@ -107,10 +120,161 @@ def sheep():
     write_glb(ASSETS / "props" / "sheep.glb", [("F4F1EA", wool), ("D9CFC6", face), ("8A8079", legs)])
 
 
+# ---- What the sea leaves on the beach: in metres, lying on the ground at the origin.
+
+class Facets:
+    """Triangles with one normal each, for one material."""
+
+    def __init__(self):
+        self.positions, self.normals, self.indices = [], [], []
+
+    def add(self, a, b, c, out=(0.0, 1.0, 0.0)):
+        """Turned to face the direction `out`."""
+        u = [b[k] - a[k] for k in range(3)]
+        v = [c[k] - a[k] for k in range(3)]
+        n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+        length = math.sqrt(sum(x * x for x in n))
+        if length < 1e-12:
+            return
+        n = [x / length for x in n]
+        if sum(n[k] * out[k] for k in range(3)) < 0:
+            b, c, n = c, b, [-x for x in n]
+        start = len(self.positions)
+        self.positions += [tuple(a), tuple(b), tuple(c)]
+        self.normals += [tuple(n)] * 3
+        self.indices += [start, start + 1, start + 2]
+
+    def quad(self, a, b, c, d, out=(0.0, 1.0, 0.0)):
+        self.add(a, b, c, out)
+        self.add(a, c, d, out)
+
+    def part(self, name, hex_color):
+        return (name, hex_color, self.positions, self.normals, self.indices)
+
+
+def tube(facets, caps, path, radii, sides=6):
+    """A bent stick along `path`, `radii` thick at each point, its ends closed."""
+    rings = []
+    for i, (p, r) in enumerate(zip(path, radii)):
+        a, b = path[max(i - 1, 0)], path[min(i + 1, len(path) - 1)]
+        t = [b[k] - a[k] for k in range(3)]
+        length = math.sqrt(sum(x * x for x in t))
+        t = [x / length for x in t]
+        # Any direction across the stick, then the third one.
+        side = [-t[2], 0.0, t[0]]
+        s = math.sqrt(sum(x * x for x in side)) or 1.0
+        side = [x / s for x in side]
+        up = [t[1] * side[2] - t[2] * side[1], t[2] * side[0] - t[0] * side[2], t[0] * side[1] - t[1] * side[0]]
+        rings.append([tuple(p[k] + r * (math.cos(a) * side[k] + math.sin(a) * up[k]) for k in range(3))
+                      for a in (j / sides * math.tau for j in range(sides))])
+    for i in range(len(rings) - 1):
+        for j in range(sides):
+            a, b = rings[i][j], rings[i][(j + 1) % sides]
+            c, d = rings[i + 1][(j + 1) % sides], rings[i + 1][j]
+            middle = [(path[i][k] + path[i + 1][k]) / 2 for k in range(3)]
+            out = [sum(q[k] for q in (a, b, c, d)) / 4 - middle[k] for k in range(3)]
+            facets.quad(a, b, c, d, out)
+    for ring, end, toward in ((rings[0], path[0], path[1]), (rings[-1], path[-1], path[-2])):
+        out = [end[k] - toward[k] for k in range(3)]
+        for j in range(sides):
+            caps.add(end, ring[j], ring[(j + 1) % sides], out)
+
+
+def shell():
+    """A scallop: a ribbed fan, domed, with its two ears at the hinge."""
+    f = Facets()
+    radius, ribs, rings, steps = 0.065, 9, 4, 18
+    hinge = (0.0, 0.004, -0.03)
+
+    def at(i, j):
+        r = radius * i / rings
+        a = math.radians(-72 + 144 * j / steps)
+        rib = 0.0035 * (1 - math.cos(a * ribs * 2)) * (i / rings)
+        y = 0.003 + 0.013 * math.sin(math.pi * min(i / rings * 0.9 + 0.1, 1.0)) ** 0.7 + rib
+        return (r * math.sin(a), y, hinge[2] + r * math.cos(a))
+
+    for i in range(rings):
+        for j in range(steps):
+            if i == 0:
+                f.add(hinge, at(1, j), at(1, j + 1))
+            else:
+                f.quad(at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1))
+    # The ears, flat on either side of the hinge.
+    for side in (-1, 1):
+        f.add(hinge, (side * 0.02, 0.003, hinge[2] - 0.004), (side * 0.016, 0.004, hinge[2] + 0.012))
+    write_shapes(ASSETS / "plants" / "shell.glb", "shell", [f.part("tint", "F2D8C4")])
+
+
+def starfish():
+    """Five arms, raised along their middle."""
+    f = Facets()
+    center = (0.0, 0.012, 0.0)
+    for k in range(5):
+        a = k / 5 * math.tau + 0.3
+        bend = 0.25 * math.sin(k * 2.1)
+
+        def p(r, angle, y):
+            return (r * math.cos(angle), y, r * math.sin(angle))
+
+        left, right = p(0.02, a - 0.63, 0.004), p(0.02, a + 0.63, 0.004)
+        ridge, tip = p(0.036, a + bend * 0.3, 0.01), p(0.075, a + bend, 0.002)
+        f.add(center, left, ridge)
+        f.add(center, ridge, right)
+        f.add(left, tip, ridge)
+        f.add(ridge, tip, right)
+    write_shapes(ASSETS / "plants" / "starfish.glb", "starfish", [f.part("tint", "E8823C")])
+
+
+def seaweed():
+    """A tangle of wrack: wavy ribbons lying from a common knot, some darker underneath."""
+    rng = random.Random(5)
+    top, under = Facets(), Facets()
+    for strand in range(9):
+        a = strand / 9 * math.tau + rng.uniform(-0.3, 0.3)
+        length = rng.uniform(0.22, 0.42)
+        lift = 0.004 + 0.002 * strand
+        wave, phase = rng.uniform(7, 12), rng.uniform(0, math.tau)
+        target = top if strand % 3 else under
+        steps = 9
+        edges = []
+        for i in range(steps + 1):
+            t = i / steps
+            sway = 0.05 * math.sin(t * wave + phase) * t
+            along = (math.cos(a), math.sin(a))
+            across = (-along[1], along[0])
+            cx, cz = along[0] * t * length + across[0] * sway, along[1] * t * length + across[1] * sway
+            width = 0.07 * (1 - 0.55 * t) * (0.8 + 0.4 * math.sin(t * 17 + phase) ** 2)
+            y = lift + 0.012 * math.sin(t * math.pi) * (strand % 2)
+            edges.append(((cx - across[0] * width, y, cz - across[1] * width),
+                          (cx + across[0] * width, y + 0.002, cz + across[1] * width)))
+        for (a0, b0), (a1, b1) in zip(edges, edges[1:]):
+            target.quad(a0, b0, b1, a1)
+    write_shapes(ASSETS / "plants" / "seaweed.glb", "seaweed",
+                 [top.part("tint", "6B6A2A"), under.part("center", "3E4A22")])
+
+
+def driftwood():
+    """A bent branch, bleached by the sea, with a broken stub; its cut ends lighter."""
+    bark, ends = Facets(), Facets()
+    path = [(x, 0.055 + 0.02 * math.sin(x * 2.0), 0.09 * math.sin(x * 2.6 + 0.4)) for x in
+            (-0.7 + 1.4 * i / 8 for i in range(9))]
+    radii = [0.05 + 0.025 * math.sin(math.pi * i / 8) for i in range(9)]
+    tube(bark, ends, path, radii)
+    stub = [path[5], (path[5][0] + 0.12, path[5][1] + 0.03, path[5][2] + 0.18),
+            (path[5][0] + 0.2, path[5][1] + 0.035, path[5][2] + 0.3)]
+    tube(bark, ends, stub, [0.035, 0.03, 0.022], sides=5)
+    write_shapes(ASSETS / "plants" / "driftwood.glb", "driftwood",
+                 [bark.part("tint", "B8AA98"), ends.part("center", "E2D6C2")])
+
+
 # ---- The land.
 
 def main():
     sheep()
+    shell()
+    starfish()
+    seaweed()
+    driftwood()
     wiggle, rolls, top, sand = Noise(11), Noise(13), Noise(14), Noise(15)
 
     def coast(z):
@@ -173,6 +337,19 @@ def main():
               "max_distance: 900.0", ("2F6E3C", "3B7D40", "2A6438")),
         solid("Rock", "None", "Sand", 0.02, 0.9, "name: \"Craie\", size_variation: 0.9, coverage: 0.35, "
               "patch_size: 20.0, wind_response: 0.0, max_distance: 400.0", ("EEF0EE", "DADFE0", "F6F4EE")),
+        # What the sea leaves on the sand.
+        solid('File("plants/shell.glb")', "None", "Sand", 0.35, 1.6, "name: \"Coquillages\", size_variation: 0.4, "
+              "coverage: 0.55, patch_size: 8.0, wind_response: 0.0, max_distance: 60.0",
+              ("FFF4EA", "F49A90", "E8B070")),
+        solid('File("plants/starfish.glb")', "None", "Sand", 0.02, 1.4, "name: \"Étoiles de mer\", "
+              "size_variation: 0.35, coverage: 0.3, patch_size: 12.0, wind_response: 0.0, max_distance: 60.0",
+              ("E8823C", "D9583E", "F0A848")),
+        solid('File("plants/seaweed.glb")', "None", "Sand", 0.06, 1.2, "name: \"Algues\", size_variation: 0.5, "
+              "coverage: 0.35, patch_size: 14.0, wind_response: 0.0, max_distance: 120.0",
+              ("5E6B26", "7C7A2C", "6E4E28"), center="3B4620"),
+        solid('File("plants/driftwood.glb")', "None", "Sand", 0.012, 1.0, "name: \"Bois flotté\", "
+              "size_variation: 0.5, coverage: 0.5, patch_size: 30.0, wind_response: 0.0, max_distance: 250.0",
+              ("B8AA98", "A89C8C", "C6BAA6"), center="E2D6C2"),
     ]
     text = f"""// White cliffs over the sea. Made by tools/make_cliffs.py.
 (

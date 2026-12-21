@@ -1,6 +1,6 @@
 import bevy_pbr::render::forward_io::VertexOutput;
 import bevy_pbr::render::mesh_view_bindings::{globals, view};
-import package::shaders::common::{Light, Style, air, apply_haze, cel, clouded, cloud_shadow, puddle, puddles, snowed, decode_normal, dirt_color, beneath, dapple, far_blur, grass_color, grazing_light, meadow, shaded, sun, turned, value_noise, wind_wave, gust_sheen, squall};
+import package::shaders::common::{Light, Style, air, apply_haze, cel, clouded, cloud_shadow, puddle, puddles, snowed, decode_normal, dirt_color, beneath, dapple, far_blur, grass_color, grazing_light, hash, meadow, shaded, sun, turned, value_noise, wind_wave, gust_sheen, squall};
 import package::shaders::inspect::{GROUND, inspected};
 @if(TRIANGLES)
 import package::shaders::inspect::{edge_at, with_triangles};
@@ -195,8 +195,56 @@ fn mirrored(position: vec3<f32>) -> vec3<f32> {
     return air(style, vec3<f32>(way.x, -way.y, way.z));
 }
 
+// Distance to the nearest of points drifting in a grid of cells, in cells.
+fn bubbles(p: vec2<f32>, time: f32) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    var nearest = 8.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let c = vec2<f32>(f32(x), f32(y));
+            let h = vec2<f32>(hash(i + c), hash(i + c + 17.31));
+            let o = 0.5 + 0.38 * sin(time * 0.6 + 6.2831853 * h);
+            nearest = min(nearest, length(c + o - f));
+        }
+    }
+    return nearest;
+}
+
+// A sheet of foam full of round holes, which grow as it thins: 1 where it covers.
+// `amount` goes from 0, nothing, to 1, solid. Far away, only how much of it covers.
+fn lace(position: vec3<f32>, amount: f32, time: f32) -> f32 {
+    let bent = vec2<f32>(value_noise(position.xz * 0.3), value_noise(position.zx * 0.3 + 5.0)) * 0.9;
+    let p = position.xz * 0.5 + bent;
+    let pixel = length(fwidth(p));
+    let radius = mix(0.78, 0.08, amount);
+    let width = max(pixel, 0.03);
+    let sheet = smoothstep(radius - width, radius + width, bubbles(p, time));
+    return mix(sheet, amount, smoothstep(0.25, 0.8, pixel)) * smoothstep(0.04, 0.2, amount);
+}
+
+// How close the land is, from 1 at the water's edge to 0 some metres away, around
+// sea stacks and at the foot of cliffs as along beaches.
+fn coast(uv: vec2<f32>) -> f32 {
+    let metre = 1.0 / max(style.extent.xy, vec2<f32>(1.0));
+    var near = 0.0;
+    for (var k = 0; k < 8; k++) {
+        let angle = f32(k) * 0.7853982 + 0.31;
+        let way = vec2<f32>(cos(angle), sin(angle));
+        for (var ring = 0; ring < 2; ring++) {
+            let reach = select(3.0, 8.0, ring == 1);
+            let at = uv + way * reach * metre;
+            let inside = all(at > vec2<f32>(0.0)) && all(at < vec2<f32>(1.0));
+            // The depth is stored as a square root: 0.25 is 0.75 metres.
+            let land = 1.0 - smoothstep(0.0, 0.25, textureSampleLevel(surface_texture, map_sampler, at, 0.0).a);
+            near = max(near, land * f32(inside) * select(1.0, 0.5, ring == 1));
+        }
+    }
+    return near;
+}
+
 // The open sea: turquoise over the shallows, with crests rolling to the shore.
-fn sea_color(position: vec3<f32>, depth: f32, grazing: f32) -> vec3<f32> {
+fn sea_color(position: vec3<f32>, uv: vec2<f32>, depth: f32, grazing: f32) -> vec3<f32> {
     let time = globals.time;
     let wobble = value_noise(position.xz * 0.22 + time * 0.05) * 2.0
         + value_noise(position.xz * 0.9 - time * 0.08) * 0.6;
@@ -210,14 +258,28 @@ fn sea_color(position: vec3<f32>, depth: f32, grazing: f32) -> vec3<f32> {
     let drift = position.xz * vec2<f32>(0.35, 1.5) + vec2<f32>(time * 0.2, time * 0.12);
     let far = smoothstep(220.0, 60.0, distance(position, view.world_position));
     let glints = smoothstep(0.75, 0.79, value_noise(drift) * 0.7 + value_noise(drift * 2.7) * 0.3) * far;
+    // Churned water, lighter, around what the waves beat against.
+    let near = coast(uv);
+    water = mix(water, style.shallow_water.rgb * 1.08, near * smoothstep(0.4, 2.5, depth) * 0.45);
     water = mix(water, mirrored(position), clamp(grazing * 0.6, 0.0, 1.0));
     // Crests follow the depth, hence the shore, and break as they reach it.
     let phase = fract(depth * 0.55 + time * 0.11 + wobble * 0.22);
     let crest = smoothstep(0.86, 0.9, phase) * (1.0 - smoothstep(0.96, 1.0, phase));
     let broken = smoothstep(0.32, 0.4, value_noise(position.xz * 0.7 + 9.0));
-    let rolling = crest * broken * smoothstep(3.6, 1.2, depth);
+    let shallow = smoothstep(3.6, 1.2, depth);
+    let rolling = crest * broken * shallow;
     let lapping = smoothstep(0.3, 0.22, depth + (wobble - 1.3) * 0.12 + sin(time * 0.9) * 0.07);
-    return mix(water, style.foam.rgb, clamp(max(max(rolling, lapping), glints * 0.45), 0.0, 1.0));
+    // A broken crest leaves foam behind it, which thins out.
+    let since = fract(phase - 0.94);
+    let trail = smoothstep(0.22, 0.0, since) * broken * shallow;
+    // Waves surge against rocks and cliffs, then draw back: where the land drops into
+    // deep water, rather than along beaches, where the crests are enough.
+    let surge = 0.5 + 0.5 * sin(time * 1.1 + wobble * 1.5 + value_noise(position.xz * 0.05) * 6.2831853);
+    let steep = smoothstep(0.4, 2.5, depth);
+    let churn = clamp(near * steep * (0.6 + 0.5 * surge), 0.0, 1.0);
+    let froth = lace(position, max(trail * 0.7, churn), time);
+    let foam = max(max(rolling, lapping), max(glints * 0.45, froth * 0.92));
+    return mix(water, style.foam.rgb, clamp(foam, 0.0, 1.0));
 }
 
 @fragment
@@ -322,10 +384,19 @@ fn fragment(
     if (style.wet.w > 0.5) {
         // Nothing but deep water beyond the terrain.
         let bed = max(cover.a, smoothstep(0.0, 0.02, beyond));
-        water = sea_color(position, bed * bed * DEEPEST, grazing);
+        water = sea_color(position, in.uv, bed * bed * DEEPEST, grazing);
     }
     // Soaked earth all around.
     color *= mix(0.6, 1.0, smoothstep(0.06, 0.3, depth));
+    // On the shores of the sea, each wave runs up the sand in a thin sheet, edged with
+    // foam, then draws back.
+    let run = 0.17 * (0.5 + 0.5 * sin(globals.time * 0.55 + value_noise(position.xz * 0.04) * 8.0));
+    let film = (1.0 - smoothstep(run - 0.012, run + 0.012, depth)) * step(0.0, depth) * style.wet.w;
+    // Clear and shining: the sand shows through, lighter where it mirrors the sky.
+    let sheet = mix(color * 1.08, mirrored(position), clamp(0.3 + grazing * 0.5, 0.0, 1.0));
+    color = mix(color, mix(sheet, style.shallow_water.rgb, 0.2), film * 0.7);
+    let edge_foam = lace(position * 1.6, smoothstep(run - 0.06, run - 0.01, depth), globals.time);
+    color = mix(color, style.foam.rgb * mix(0.8, 1.0, light.shadow), edge_foam * film);
     color = mix(color, water * mix(0.65, 1.0, light.shadow), shore);
     color = apply_haze(style, color, position);
     if (around) {

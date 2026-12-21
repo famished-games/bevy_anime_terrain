@@ -2,9 +2,15 @@
 //! it does in the eye, halos and rays.
 
 use bevy::{
-    core_pipeline::fullscreen_material::{FullscreenMaterial, FullscreenMaterialPlugin},
+    core_pipeline::{
+        Core3dSystems,
+        fullscreen_material::{FullscreenMaterial, FullscreenMaterialPlugin},
+        tonemapping::tonemapping,
+    },
+    ecs::schedule::ScheduleConfigs,
+    ecs::system::BoxedSystem,
     platform::collections::HashMap,
-    post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter},
+    post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter, bloom},
     prelude::*,
     render::{RenderApp, extract_component::ExtractComponent, render_resource::ShaderType},
     shader::ShaderRef,
@@ -51,6 +57,15 @@ pub struct StyledView {
 impl FullscreenMaterial for StyledView {
     fn fragment_shader() -> ShaderRef {
         RAYS_SHADER.into()
+    }
+
+    /// After the halos: left unordered, either may run first, and the halos then show on
+    /// some frames only, which makes the sky and the haze flicker.
+    fn schedule_configs(system: ScheduleConfigs<BoxedSystem>) -> ScheduleConfigs<BoxedSystem> {
+        system
+            .in_set(Core3dSystems::PostProcess)
+            .after(bloom)
+            .before(tonemapping)
     }
 }
 
