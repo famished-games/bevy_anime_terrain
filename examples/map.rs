@@ -1,9 +1,10 @@
 //! Shows a map saved by the editor: `cargo run --example map`, or with the name of
-//! another map in `assets/maps`: `cargo run --example map -- arboretum`, `-- stelvio`.
+//! another map in `assets/maps`: `cargo run --example map -- arboretum`, `-- stelvio`, `-- galibier` once imported, `-- falaises`.
 //!
 //! The camera turns slowly around the map. The sun, the sky and the shafts of sunlight
 //! follow the style saved with the map. With `SHOT=file.png` in the environment, saves
-//! one picture and quits.
+//! one picture and quits. `VIEW="x y z tx ty tz"` puts the camera at a point, looking at
+//! another, in metres from the centre of the map.
 
 use std::env;
 
@@ -32,6 +33,20 @@ fn view(map: &str) -> View {
             distance: 80.0,
             height: 16.0,
             start: 125.0,
+        },
+        // Over the downs, along the white cliffs.
+        "falaises" => View {
+            target: Vec3::new(-90.0, 25.0, -40.0),
+            distance: 330.0,
+            height: 110.0,
+            start: 140.0,
+        },
+        // Around the pass, over its tunnel.
+        "galibier" => View {
+            target: Vec3::new(20.0, 300.0, -40.0),
+            distance: 650.0,
+            height: 260.0,
+            start: 140.0,
         },
         "stelvio" => View {
             target: Vec3::new(0.0, 250.0, 0.0),
@@ -102,10 +117,27 @@ fn turn(mut camera: Single<(&mut Transform, &mut Turning)>, map: Res<Map>, time:
     if env::var("SHOT").is_err() {
         turning.0 += time.delta_secs() * 0.04;
     }
+    if let Some([eye, target]) = chosen_view() {
+        **transform = Transform::from_translation(eye).looking_at(target, Vec3::Y);
+        return;
+    }
     let view = view(&map.0);
     let around = Vec3::new(turning.0.sin(), 0.0, turning.0.cos()) * view.distance;
     let eye = view.target + around + Vec3::Y * view.height;
     **transform = Transform::from_translation(eye).looking_at(view.target, Vec3::Y);
+}
+
+/// The camera and what it looks at, from `VIEW`.
+fn chosen_view() -> Option<[Vec3; 2]> {
+    let text = env::var("VIEW").ok()?;
+    let numbers: Vec<f32> = text
+        .split([' ', ','])
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    let [x, y, z, tx, ty, tz] = numbers[..] else {
+        return None;
+    };
+    Some([Vec3::new(x, y, z), Vec3::new(tx, ty, tz)])
 }
 
 /// Once the terrain has been built and its plants placed.

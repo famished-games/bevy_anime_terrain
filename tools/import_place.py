@@ -6,6 +6,9 @@ Heights: laser survey of the Province of Bolzano (2.5 m, CC0) where it exists, e
 Terrain Tiles of AWS (whole world, 5 to 30 m). Roads, tracks and buildings: OpenStreetMap,
 whose licence (ODbL) asks to write "(c) OpenStreetMap contributors" in the game.
 
+Bridges and tunnels come from the tags of OpenStreetMap, avalanche galleries as tunnels.
+Running it again on a map keeps the shafts of sunlight placed on it by hand.
+
 Downloads are kept in a folder, to change the options without asking for them again.
 """
 import argparse
@@ -36,6 +39,33 @@ OSM = "https://api.openstreetmap.org/api/0.6/map.json?bbox={:.5f},{:.5f},{:.5f},
 MAIN = {"motorway", "trunk", "primary", "secondary", "tertiary"}
 MINOR = {"unclassified", "residential"}
 TRACKS = {"track", "service"}
+# Shorter ones, such as a culvert under the road, stay on the ground.
+SHORTEST_STRUCTURE = 20.0
+
+
+def structure_of(tags, length):
+    """`Bridge`, `Tunnel` or None, for a way of OpenStreetMap."""
+    if length < SHORTEST_STRUCTURE:
+        return None
+    if tags.get("bridge", "no") != "no":
+        return "Bridge"
+    if tags.get("tunnel") in ("yes", "avalanche_protector") or tags.get("covered") == "yes":
+        return "Tunnel"
+    return None
+
+
+def kept_shafts(path):
+    """The `light_shafts` of a map made before, as their text, or None."""
+    if not path.exists():
+        return None
+    lines = path.read_text(encoding="utf8").split("\n")
+    for i, line in enumerate(lines):
+        if line.startswith("        light_shafts: ["):
+            if line.rstrip().endswith("],"):
+                return line.strip()
+            end = next(j for j in range(i + 1, len(lines)) if lines[j] == "        ],")
+            return "\n".join(lines[i:end + 1]).strip()
+    return None
 
 
 # See `TreeDesign`.
@@ -571,7 +601,12 @@ def main():
     ways = [(e.get("tags", {}), [n for n in e["nodes"] if n in where]) for e in elements if e["type"] == "way"]
 
     # Roads. A car park or an area is not one.
-    chosen = [("main" if tags["highway"] in MAIN else "minor", nodes) for tags, nodes in ways
+    def length_of(nodes):
+        return sum(math.dist(where[a], where[b]) for a, b in zip(nodes, nodes[1:]))
+
+    # A bridge or a tunnel is a road of its own, cut where it starts and ends.
+    chosen = [(("main" if tags["highway"] in MAIN else "minor", structure_of(tags, length_of(nodes))), nodes)
+              for tags, nodes in ways
               if tags.get("highway") in MAIN | MINOR and tags.get("area") != "yes"]
     profiles = {
         "main": "(lanes: 2, lane_width: 2.8, sidewalk: 0.0, center_line: Dashed, edge_lines: true, "
@@ -580,6 +615,7 @@ def main():
                  "crosswalks: false, lamp_spacing: 0.0, guard_rails: Drops, corner_radius: 4.0, smoothing: 10.0)",
     }
     nodes, plan, lines = {}, [], []
+    structures = defaultdict(int)
     for kind, path in roads_of(chosen, where, inside):
         points = [where[n] for n in path]
         length = sum(map(math.dist, points, points[1:]))
@@ -588,9 +624,13 @@ def main():
         points, curve = fit_road(points)
         ends = [nodes.setdefault(n, len(nodes)) for n in (path[0], path[-1])]
         text = ", ".join(f"({x:.2f}, {z:.2f})" for x, z in points[1:-1])
-        plan.append(f"(from: {ends[0]}, to: {ends[1]}, via: [{text}], profile: {profiles[kind]})")
-        lines.append((kind, curve, length))
-    print(f"roads: {len(plan)}, {sum(line[2] for line in lines) / 1000:.1f} km")
+        road, structure = kind
+        carried = f", structure: Some({structure})" if structure else ""
+        plan.append(f"(from: {ends[0]}, to: {ends[1]}, via: [{text}], profile: {profiles[road]}{carried})")
+        structures[structure] += structure is not None
+        lines.append((road, curve, length))
+    print(f"roads: {len(plan)}, {sum(line[2] for line in lines) / 1000:.1f} km, "
+          f"{structures['Bridge']} bridges, {structures['Tunnel']} tunnels")
 
     # Buckets of road points, to find the closest one.
     near = defaultdict(list)
@@ -704,6 +744,10 @@ def main():
         solid("Rock", "None", "Anywhere", 0.02, 1.1, "size_variation: 0.8, coverage: 0.4, patch_size: 30.0, "
               "wind_response: 0.0, max_distance: 350.0", ("A8A096", "989490", "B8AEA0")),
     ]
+    path = ASSETS / "maps" / f"{args.name}.terrain"
+    shafts = kept_shafts(path)
+    if shafts:
+        print("kept the shafts of sunlight of the map")
     text = f"""// Heights: Autonomous Province of Bolzano (CC0) and Terrain Tiles (AWS open data).
 // Roads and buildings: (c) OpenStreetMap contributors, ODbL.
 // Altitude of the height 0: {base:.0f} m. Made by tools/import_place.py.
@@ -728,7 +772,7 @@ def main():
         ),
         props: [
             {(","+chr(10)+"            ").join(props)}
-        ],
+        ],{(chr(10) + "        " + shafts) if shafts else ""}
         cell_size: 1.25,
         map_texel: 0.5,
         chunk_size: 16.0,
@@ -745,7 +789,6 @@ def main():
     ),
 )
 """
-    path = ASSETS / "maps" / f"{args.name}.terrain"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf8")
     print(f"{path}: {path.stat().st_size / 1e6:.1f} MB")
