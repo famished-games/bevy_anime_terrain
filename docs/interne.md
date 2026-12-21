@@ -11,6 +11,13 @@ touchée quand la recette change (`src/generate.rs`).
 
 `AnimeTerrainStyle` ne touche qu'aux shaders : il change sans rien reconstruire.
 
+Niveaux de détail : le sol est découpé en carreaux, chacun d'autant plus grossier qu'il est
+loin (`ground.rs`). Chaque maillage porte en morph target sa version deux fois plus
+grossière, coupée en mêmes triangles, et s'y déforme avant d'en changer : aucun saut, dans
+un sens comme dans l'autre. Pour les plantes, `plants.rs` donne à chaque groupe de 64 les
+modèles qu'il peut prendre ; `cull.wesl` choisit pour chaque plante, avec une distance de
+changement décalée au hasard (`FADE`).
+
 Unités : mètres. Le nord est −Z, l'est +X.
 
 ## Où trouver quoi
@@ -75,6 +82,12 @@ cartes s'ouvrent encore.
 
 La CI (`.github/workflows/ci.yml`) lance les trois commandes à chaque push.
 
+`src/state_tests.rs` fait tourner le plugin entier dans une vraie app, sans fenêtre ni carte
+graphique, et vérifie l'état du monde : ce qu'un terrain crée, que reconstruire, changer le
+style ou supprimer le terrain ne laisse ni entité ni asset en trop, que déplacer un objet ou
+un rayon ne reconstruit rien, et que les cartes fournies s'ouvrent. Avant `update`, il faut
+`app.finish()` et `app.cleanup()`, sans quoi les fichiers glTF ne se chargent jamais.
+
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets
@@ -98,6 +111,9 @@ souris (syntaxe de bash) :
 ```sh
 # Une scène de la démo (0 à 8), vue depuis un point, vers un autre.
 SCENE=6 VIEW="250,260,420,0,60,0" SHOT=montagnes.png cargo run --example demo
+
+# Une carte de assets/maps, vue d'un point vers un autre.
+VIEW="-112 5 70 -170 22 -150" SHOT=falaises.png cargo run --release --example map -- falaises
 
 # L'éditeur, piloté par un fichier de commandes décrites dans editor/src/script.rs.
 SCRIPT=etapes.txt cargo run -p terrain_editor --features script -- assets assets/maps/example.terrain

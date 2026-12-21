@@ -85,6 +85,13 @@ Dans le jeu, une ligne suffit :
 commands.spawn(TerrainScene(asset_server.load("cartes/vallee.terrain")));
 ```
 
+## Ponts et tunnels
+
+Sélectionnez une route : en haut de son panneau, « Sur le sol », « Pont » ou « Tunnel ». C'est
+toute la route entre ses deux bouts. Pour n'en faire qu'une partie, sélectionnez un de ses
+points et « Couper la route ici », au début puis à la fin. La route garde une pente régulière
+d'un bout à l'autre ; un tunnel commence là où la montagne couvre sa voûte, avec un portail.
+
 ## Rayons de soleil
 
 L'outil Rayons pose des faisceaux de soleil, qui descendent en biais depuis le soleil
@@ -152,6 +159,36 @@ la carte du même nom, avec ce qui y a été changé à la main. Les bâtiments 
 simplifiés (`blender/generate_alpine.py`), choisis selon la taille au sol ; la roche, la
 neige et la forêt (sapins, mélèzes, quelques arbres morts) sont réparties selon l'altitude,
 pas relevées sur place.
+
+Les ponts et les tunnels viennent d'OpenStreetMap, les galeries contre les avalanches comme
+des tunnels : le Galibier (`assets/maps/galibier.terrain`) a le sien, sous le col. Relancer
+la commande garde les rayons de soleil posés sur la carte. Le Stelvio n'en a pas : ses
+galeries sont plus au sud.
+
+| | |
+|---|---|
+| ![col du Galibier](images/galibier.jpg) | ![tunnel du Galibier](images/galibier_tunnel.jpg) |
+
+## Une carte écrite en Python
+
+![falaises de craie](images/falaises.jpg)
+
+`tools/make_cliffs.py` écrit `assets/maps/falaises.terrain` sans rien télécharger : une côte
+de falaises de craie, une plage, des aiguilles dans la mer, des prairies et 58 moutons. Le
+relief est une fonction de la position, sculptée tous les mètres ; les plantes, les couleurs
+et le ciel sont ceux d'un fichier `.terrain` ordinaire. Le script fabrique aussi le modèle
+`assets/props/sheep.glb`, quelques boîtes, sans Blender.
+
+```sh
+python tools/make_cliffs.py
+cargo run -p terrain_editor -- assets assets/maps/falaises.terrain
+```
+
+| | |
+|---|---|
+| ![moutons](images/falaises_moutons.jpg) | ![aiguilles](images/falaises_aiguilles.jpg) |
+
+## Sources des cartes réelles
 
 Les données ne viennent pas de Google Maps, dont les conditions interdisent de les
 extraire, mais de sources ouvertes :

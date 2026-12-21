@@ -3,18 +3,20 @@
 Plugin Bevy 0.20 pour générer des terrains d'herbe au style anime, d'après le
 [tutoriel Blender de trungduyng](https://trungduyng.substack.com/p/anime-grass-tutorial-blender).
 
-![aperçu](docs/images/preview.jpg)
+![falaises de craie](docs/images/falaises.jpg)
 
 ```
 cargo run --example demo
 ```
 
-Les cartes faites avec l'éditeur, dans `assets/maps`, avec leurs rayons de soleil :
+Les cartes de `assets/maps`, avec une caméra qui tourne autour :
 
 ```
 cargo run --example map                 # example
-cargo run --example map -- arboretum
-cargo run --example map -- stelvio
+cargo run --example map -- arboretum    # un parc d'arbres, et des rayons de soleil
+cargo run --example map -- stelvio      # le col du Stelvio, relief et routes réels
+cargo run --example map -- galibier     # le col du Galibier et son tunnel
+cargo run --example map -- falaises     # des falaises de craie, la mer, des moutons
 ```
 
 | Commande | Effet |
@@ -36,6 +38,8 @@ cargo run --example map -- stelvio
 | ![heure dorée](docs/images/sun_golden.jpg)<br>Heure dorée, `sun.y` = 17 | ![couchant](docs/images/sun_sunset.jpg)<br>Couchant, `sun.y` = 7 |
 | ![arbres](docs/images/trees.jpg)<br>Arbres faits de bouquets peints | ![Stelvio](docs/images/stelvio.jpg)<br>Le col du Stelvio, relief et routes réels |
 | ![rayons de soleil](docs/images/sunbeams.jpg)<br>Rayons de soleil posés à la main | ![pont](docs/images/bridge.jpg)<br>Ponts et tunnels |
+| ![moutons sur la falaise](docs/images/falaises_moutons.jpg)<br>Prairie au bord de la falaise, `map -- falaises` | ![tunnel du Galibier](docs/images/galibier_tunnel.jpg)<br>Le tunnel du Galibier, tiré d'OpenStreetMap |
+| ![falaises vues de la mer](docs/images/falaises_mer.jpg)<br>Les falaises vues de la mer | ![prairie](docs/images/preview.jpg)<br>Prairie, `cargo run --example demo` |
 
 ## Documentation
 
@@ -61,9 +65,36 @@ Relief, sol, routes, plantes, arbres et objets, à la souris : voir le
 commands.spawn(TerrainScene(asset_server.load("cartes/vallee.terrain")));
 ```
 
-`assets/maps` contient deux exemples, dont le col du Stelvio, en relief et routes réels.
-**Un jeu qui utilise cette carte doit créditer** © les contributeurs d'OpenStreetMap
-([détails](docs/editeur.md#partir-dun-lieu-réel)).
+`assets/maps` contient cinq cartes : `example`, `arboretum`, `falaises`, et deux cols réels,
+le Stelvio et le Galibier. **Un jeu qui utilise une carte de col doit créditer** © les
+contributeurs d'OpenStreetMap ([détails](docs/editeur.md#partir-dun-lieu-réel)).
+
+Une route se change en pont ou en tunnel depuis son panneau (« Sur le sol », « Pont »,
+« Tunnel ») ; « Couper la route ici », sur un de ses points, n'en change qu'une partie.
+
+## Cartes réelles et cartes écrites
+
+| | |
+|---|---|
+| ![col du Galibier](docs/images/galibier.jpg) | ![aiguilles de craie](docs/images/falaises_aiguilles.jpg) |
+
+* **Un lieu réel** : `tools/import_place.py` crée une carte à partir de la latitude et de la
+  longitude d'un endroit. Relief, routes, bâtiments, ponts et tunnels viennent de données
+  ouvertes ([guide](docs/editeur.md#partir-dun-lieu-réel)).
+
+  ```
+  python tools/import_place.py 45.0640 6.4075 --size 2500 2500 --name galibier
+  ```
+
+* **Une carte écrite en Python** : `tools/make_cliffs.py` sculpte la côte, les falaises, la
+  plage, les aiguilles dans la mer et place les troupeaux, puis écrit `falaises.terrain`. Le
+  modèle du mouton (`assets/props/sheep.glb`) est fabriqué par le même script. C'est un point
+  de départ pour vos propres cartes : changez une hauteur ou une couleur, relancez, et
+  retouchez le reste dans l'éditeur.
+
+  ```
+  python tools/make_cliffs.py
+  ```
 
 ## Ambiances prêtes à l'emploi
 
@@ -239,7 +270,9 @@ commands.spawn(AnimeTerrain { size: Vec2::splat(250.0), roads: routes, ..default
   reste sous le pont, la montagne au-dessus du tunnel. Un pont a son tablier, ses piles et
   ses glissières. Une route sur l'eau devient un pont toute seule. Un tunnel commence là où
   la montagne couvre sa voûte : avant, la route arrive en tranchée jusqu'au portail. Dans un
-  tunnel, `height_at` donne le dessus de la montagne. Démo : touche 0.
+  tunnel, `height_at` donne le dessus de la montagne. Démo : touche 0. Dans l'éditeur, une
+  route entière devient pont ou tunnel (`PlanRoad::structure`) : coupez-la d'abord là où il
+  commence et finit.
 
   | | | |
   |---|---|---|
@@ -263,6 +296,10 @@ l'écran, ni derrière une colline. Le coût par image dépend donc de la distan
   baisser si le jeu rame, et à augmenter pour voir plus loin.
 * `ScatterLayer::max_distance`, `full_density_distance`, `min_density` : portée et
   densité de chaque plante ; `middle_mesh`, `far_mesh` : ses modèles simplifiés.
+* **Sans saut de détail** : chaque plante passe au modèle simplifié à sa propre distance,
+  tirée au hasard autour de `middle_from` et `far_from`, au lieu d'un carré entier d'un
+  coup. Le sol, lui, se déforme en douceur vers sa version simplifiée (morph target de
+  Bevy) avant d'en changer : le relief ne saute plus quand la caméra avance.
 * `cell_size`, `map_texel` : finesse du sol et des bordures d'herbe. Les textures
   plafonnent à 8191 cases et 4096 texels de côté. Au-delà (environ 800 m pour les
   bordures d'une prairie, 4 km pour son relief), tout s'élargit au lieu d'échouer.
@@ -318,8 +355,6 @@ triangles. L'UV.x choisit la couleur : 0 = herbe, 0,5 = `center` (cœur, fil de 
 ## Limites
 
 * Les lampadaires n'éclairent que l'asphalte : ni trottoirs, ni herbe, ni objets.
-* L'éditeur ne dessine pas encore de ponts ni de tunnels : seuls ceux sur l'eau, automatiques,
-  y apparaissent. Dans le code, `bridge` et `tunnel`.
 * Au plus 16 bouches de tunnel ouvrent le sol d'un terrain.
 * Dans le prepass, les vecteurs de mouvement des plantes ne suivent que la caméra, pas le vent.
 * Pas de fenêtres éclairées la nuit.
