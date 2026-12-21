@@ -35,6 +35,7 @@ cargo run --example map -- stelvio
 |---|---|
 | ![heure dorée](docs/images/sun_golden.jpg)<br>Heure dorée, `sun.y` = 17 | ![couchant](docs/images/sun_sunset.jpg)<br>Couchant, `sun.y` = 7 |
 | ![arbres](docs/images/trees.jpg)<br>Arbres faits de bouquets peints | ![Stelvio](docs/images/stelvio.jpg)<br>Le col du Stelvio, relief et routes réels |
+| ![rayons de soleil](docs/images/sunbeams.jpg)<br>Rayons de soleil posés à la main | ![pont](docs/images/bridge.jpg)<br>Ponts et tunnels |
 
 ## Documentation
 
@@ -165,6 +166,11 @@ fn setup(mut commands: Commands) {
   l'endroit choisi, `LightShaft::new(Vec2::new(10.0, -4.0))`, avec largeur, longueur,
   intensité et nombre de rayons. Ils suivent le soleil, brillent surtout à contre-jour,
   pâlissent sous les nuages et la pluie, et s'éteignent la nuit. Dans l'éditeur : outil 9.
+
+  | | |
+  |---|---|
+  | ![arboretum](docs/images/sunbeams_arboretum.jpg)<br>Entre les arbres (`map -- arboretum`) | ![Stelvio](docs/images/sunbeams_stelvio.jpg)<br>Sur les vallées du Stelvio |
+
 * **Prepass** : avec `DepthPrepass`, `NormalPrepass` ou `MotionVectorPrepass` sur la caméra,
   l'herbe, les fleurs et les arbres y sont dessinés, pour la SSAO et les autres effets qui
   les lisent. Pas avec `DeferredPrepass` : les plantes sont dessinées en forward.

@@ -75,6 +75,9 @@ Avant à gauche, après à droite : la même vue de jour et de nuit, puis par be
 | ![pluie](images/weather_rain.jpg)<br>`rain` = 0,8 | ![orage](images/weather_storm.jpg)<br>`rain` = 1, `storm` = 1 |
 | ![neige](images/weather_snow.jpg)<br>`snowfall` = 0,7, `snow_cover` = 0,9 | ![nuit de neige](images/weather_night_snow.jpg)<br>La même, de nuit |
 
+![du soleil à la lune](images/moonrise.jpg)
+*`sun.y` = 3, −2, −4 et −10 : la lumière s'efface, puis revient de la lune, de l'autre côté.*
+
 **La nuit** tombe quand `sun.y` passe sous 0. Tout bleuit et s'assombrit. Vers −3°, la
 lune prend le relais du soleil, à l'opposé : la lumière directe s'efface entre 1° et −3°, puis
 revient de la lune jusqu'à −7°, sans saut (`direct_light`). La lune se lève bas, puis monte

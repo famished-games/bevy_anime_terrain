@@ -19,6 +19,7 @@ Le dossier `assets` de votre jeu est facultatif (sinon, celui du dossier courant
 | 6 Plantes | glisser pour planter, Maj pour arracher |
 | 7 Arbres | créer un arbre, puis le planter de la même façon |
 | 8 Objets | cliquer pour poser, glisser pour orienter |
+| 9 Rayons | cliquer pour poser des rayons de soleil, glisser pour leur largeur |
 
 Caméra : clic droit pour tourner, clic milieu pour déplacer, molette pour zoomer, ZQSD ou
 flèches. Annuler : Ctrl+Z. Rétablir : Ctrl+Y.
@@ -83,6 +84,17 @@ Dans le jeu, une ligne suffit :
 ```rust
 commands.spawn(TerrainScene(asset_server.load("cartes/vallee.terrain")));
 ```
+
+## Rayons de soleil
+
+L'outil Rayons pose des faisceaux de soleil, qui descendent en biais depuis le soleil
+jusqu'au cercle cliqué. Ils suivent l'heure réglée dans Ambiance et brillent surtout à
+contre-jour. À droite : largeur au sol, longueur, intensité, nombre de rayons, hauteur, et
+« Autre disposition » pour les répartir autrement. Avec Sélection, on les déplace (G), les
+élargit (S), les duplique ou les supprime comme un objet. Ils ne sont pas coupés par ce qui
+se trouve devant le soleil : posez-les sous une trouée.
+
+![outil Rayons](images/editor_sunbeams.jpg)
 
 ## Créer un arbre
 
