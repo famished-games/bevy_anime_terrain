@@ -24,6 +24,9 @@ const BUNCH_VERTICES: u32 = 1024;
 const MIDDLE: f32 = 0.75;
 const FAR: f32 = 2.0;
 const FAR_AFTER_MIDDLE: f32 = 2.5;
+/// Each plant changes mesh at its own distance, up to this share before or after the
+/// usual one: no line where they all change at once.
+pub(crate) const FADE: f32 = 0.2;
 
 /// One layer of a terrain, as a child of its entity.
 #[derive(Component, Clone)]
@@ -68,7 +71,8 @@ pub(crate) struct Job {
     pub chunk: u32,
     pub first: u32,
     pub count: u32,
-    pub level: u32,
+    /// Nearest mesh its plants may use, then 256 times the farthest.
+    pub levels: u32,
 }
 
 /// Plants handled by one job: the size of a workgroup in cull.wesl.
@@ -105,31 +109,37 @@ impl PlantLayer {
                 }
                 let (low, high) = grid.bounds(UVec2::new(x, z), data.size);
                 let distance = distance_to_box(&[eye], low, high);
+                let farthest = ((eye - (low + high) * 0.5).abs() + (high - low) * 0.5).length();
                 let (low, high) = (low - margin, high + margin + Vec3::Y * data.margin.y);
                 if distance <= range && planes.iter().all(|plane| reaches(*plane, low, high)) {
-                    chunks.push((distance, index));
+                    chunks.push((distance, farthest, index));
                 }
             }
         }
         // Nearest first: they hide the others, which then cost no pixels.
         chunks.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (distance, chunk) in chunks {
-            let level = match data.meshes.ranges {
+        for (distance, farthest, chunk) in chunks {
+            let (nearest, last) = match data.meshes.ranges {
                 // Nobody counts the leaves of a shadow.
-                [_, Some(_), _] if shadow => 1,
-                _ if shadow => 0,
-                _ => data.meshes.level(distance, data.starts),
+                [_, Some(_), _] if shadow => (1, 1),
+                _ if shadow => (0, 0),
+                _ => data.meshes.levels(distance, farthest, data.starts),
             };
             let needed = needed_density(distance, data.full_density_distance, data.min_density);
             let count = ((data.count as f32 * needed).ceil() as u32).min(data.count);
-            capacity[level] += count;
+            // Room for all of them with each mesh they may use.
+            for level in nearest..=last {
+                if data.meshes.ranges[level].is_some() {
+                    capacity[level] += count;
+                }
+            }
             for first in (0..count).step_by(JOB as usize) {
                 let count = (count - first).min(JOB);
                 jobs.push(Job {
                     chunk,
                     first,
                     count,
-                    level: level as u32,
+                    levels: (nearest + last * 256) as u32,
                 });
             }
         }
@@ -620,6 +630,26 @@ impl LayerMeshes {
         all
     }
 
+    /// Meshes that plants between two distances may use, as each changes at its own.
+    fn levels(&self, nearest: f32, farthest: f32, starts: [f32; 2]) -> (usize, usize) {
+        (
+            self.level(nearest, starts.map(|s| s * (1.0 + FADE))),
+            self.level(farthest, starts.map(|s| s * (1.0 - FADE))),
+        )
+    }
+
+    /// Where each mesh starts, for the shader: never for those that are missing.
+    pub(crate) fn fades(&self, [middle_from, far_from]: [f32; 2]) -> Vec4 {
+        let [_, middle, far] = self.ranges;
+        let never = f32::MAX;
+        Vec4::new(
+            if middle.is_some() { middle_from } else { never },
+            if far.is_some() { far_from } else { never },
+            FADE,
+            0.0,
+        )
+    }
+
     fn level(&self, distance: f32, [middle_from, far_from]: [f32; 2]) -> usize {
         let [_, middle, far] = self.ranges;
         if far.is_some() && distance > far_from {
@@ -772,9 +802,16 @@ mod tests {
         let mut planned = [0; LEVELS];
         for job in &everything {
             assert!((1..=JOB).contains(&job.count) && job.first + job.count <= layer.shared.count);
-            planned[job.level as usize] += job.count;
+            let (nearest, last) = (job.levels % 256, job.levels / 256);
+            assert!(nearest <= last);
+            for level in nearest..=last {
+                planned[level as usize] += job.count;
+            }
         }
         assert_eq!(planned, capacity);
+        // Near the eye, only the nearest mesh; around where the middle one starts, both.
+        assert_eq!(everything[0].levels, 0);
+        assert!(everything.iter().any(|job| job.levels == 256));
         // The chunk around the eye comes first, and in full.
         assert_eq!(everything[0].chunk, 20 * 40 + 20);
         assert_eq!(everything[1].count, layer.shared.count - JOB);

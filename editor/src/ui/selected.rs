@@ -80,7 +80,37 @@ pub(super) fn selected(
                 return;
             };
             title(ui, "Route");
+            ui.horizontal(|ui| {
+                for (name, kind) in [
+                    ("Sur le sol", None),
+                    ("Pont", Some(Structure::Bridge)),
+                    ("Tunnel", Some(Structure::Tunnel)),
+                ] {
+                    ui.selectable_value(&mut road.structure, kind, name);
+                }
+            })
+            .response
+            .on_hover_text(
+                "Toute la route entre ses deux bouts. Pour un pont ou un tunnel sur une partie \
+                 seulement, coupez-la aux points où il commence et finit.",
+            );
             ui.push_id("road", |ui| profile(ui, &mut road.profile, false));
+            if let Selection::Via(_, k) = editor.selection
+                && ui
+                    .button("Couper la route ici")
+                    .on_hover_text("Ce point devient un bout de route : un pont ou un tunnel peut commencer là")
+                    .clicked()
+            {
+                let position = plan.roads[i].via[k];
+                let node = plan.split(PlanHit {
+                    road: i,
+                    position,
+                    distance: 0.0,
+                    segment: k,
+                });
+                editor.selection = Selection::Node(node);
+                return;
+            }
             match editor.selection {
                 Selection::Via(_, k) => arrow_settings(ui, plan, i, k + 1, true),
                 Selection::Arrow(_, k, forward) => arrow_settings(ui, plan, i, k, forward),

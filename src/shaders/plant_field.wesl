@@ -39,6 +39,9 @@ struct Field {
     bunches2: vec4<u32>,
     // Largest coordinate in each mesh.
     scales: vec4<f32>,
+    // Where the middle and far meshes start, and by how much each plant changes early or
+    // late.
+    fades: vec4<f32>,
     // World to clip, only for the shadow maps.
     clip: mat4x4<f32>,
 }

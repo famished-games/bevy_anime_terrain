@@ -99,6 +99,13 @@ pub(crate) struct ShaftMaterial {
     shaft: ShaftUniform,
 }
 
+#[cfg(test)]
+impl ShaftMaterial {
+    pub(crate) fn to_sun(&self) -> Vec3 {
+        self.shaft.sun.truncate()
+    }
+}
+
 impl Material for ShaftMaterial {
     fn vertex_shader() -> ShaderRef {
         SHAFT_SHADER.into()

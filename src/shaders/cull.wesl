@@ -8,7 +8,8 @@ struct Job {
     chunk: u32,
     first: u32,
     count: u32,
-    level: u32,
+    // Nearest mesh its plants may use, then 256 times the farthest.
+    levels: u32,
 }
 
 @group(0) @binding(0) var<uniform> field: Field;
@@ -165,9 +166,25 @@ fn cull(
     let green = meadow(map.g, plant.position.xz, d);
     plant.look = pack4x8unorm(vec4<f32>(green, map.ba, wave));
 
-    let slot = atomicAdd(&draws[15u + job.level], 1u);
-    if (slot % field.bunches[job.level] == 0u) {
-        atomicAdd(&draws[job.level * 5u + 1u], 1u);
+    // Each plant changes mesh at its own distance, so that they do not all change at
+    // once along a line.
+    let nearest = job.levels & 255u;
+    let last = job.levels >> 8u;
+    var level = nearest;
+    if (last > nearest) {
+        let early = 1.0 + field.fades.z * (random(index, 6u, seed) * 2.0 - 1.0);
+        var own = 0u;
+        if (d > field.fades.x * early) {
+            own = 1u;
+        }
+        if (d > field.fades.y * early) {
+            own = 2u;
+        }
+        level = clamp(own, nearest, last);
     }
-    survivors[field.starts[job.level] + slot] = plant;
+    let slot = atomicAdd(&draws[15u + level], 1u);
+    if (slot % field.bunches[level] == 0u) {
+        atomicAdd(&draws[level * 5u + 1u], 1u);
+    }
+    survivors[field.starts[level] + slot] = plant;
 }

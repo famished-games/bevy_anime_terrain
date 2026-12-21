@@ -42,6 +42,8 @@ mod roads;
 mod shafts;
 mod site;
 mod sky;
+#[cfg(test)]
+mod state_tests;
 mod structures;
 mod style;
 mod surroundings;

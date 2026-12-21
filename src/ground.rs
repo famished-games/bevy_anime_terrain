@@ -5,12 +5,16 @@ use std::time::{Duration, Instant};
 use bevy::{
     asset::RenderAssetUsages,
     math::URect,
-    mesh::{Indices, PrimitiveTopology},
+    mesh::{
+        Indices, PrimitiveTopology,
+        morph::{MeshMorphWeights, MorphAttributes},
+    },
     prelude::*,
 };
 
 use crate::{
     TerrainData,
+    data::smoothstep,
     plants::{Cameras, distance_to_box, local_cameras},
 };
 
@@ -95,23 +99,65 @@ impl GroundTile {
         self.mesh(data, self.coarsest)
     }
 
+    /// The mesh with `step` cells per quad. Its morph target is the mesh twice as coarse,
+    /// cut into the same triangles: turned into it, changing to it shows nothing.
     fn mesh(&self, data: &TerrainData, step: u32) -> Mesh {
-        let axis = |from: u32, to: u32| -> Vec<u32> {
+        let morphs = step * 2 <= self.coarsest;
+        let axis = |from: u32, to: u32, step: u32| -> Vec<u32> {
             (from..to).step_by(step as usize).chain([to]).collect()
         };
-        let xs = axis(self.cells.min.x, self.cells.max.x);
-        let zs = axis(self.cells.min.y, self.cells.max.y);
+        let xs = axis(self.cells.min.x, self.cells.max.x, step);
+        let zs = axis(self.cells.min.y, self.cells.max.y, step);
+        let coarse = [
+            axis(self.cells.min.x, self.cells.max.x, step * 2),
+            axis(self.cells.min.y, self.cells.max.y, step * 2),
+        ];
+        // Height and normal of the coarser mesh, cut into the same triangles.
+        let coarse_at = |x: u32, z: u32| {
+            let span = |axis: &Vec<u32>, v: u32| {
+                let i = axis.partition_point(|a| *a <= v).clamp(1, axis.len() - 1);
+                let (a, b) = (axis[i - 1], axis[i]);
+                (a, b, (v - a) as f32 / (b - a).max(1) as f32)
+            };
+            let ((x0, x1, u), (z0, z1, v)) = (span(&coarse[0], x), span(&coarse[1], z));
+            let at = |x, z| (data.vertex_height(x, z), data.vertex_normal(x, z));
+            let ((a, na), (b, nb), (c, nc)) = if u + v <= 1.0 {
+                (at(x0, z0), at(x1, z0), at(x0, z1))
+            } else {
+                (at(x1, z1), at(x0, z1), at(x1, z0))
+            };
+            let (u, v) = if u + v <= 1.0 {
+                (u, v)
+            } else {
+                (1.0 - u, 1.0 - v)
+            };
+            (
+                a + (b - a) * u + (c - a) * v,
+                (na + (nb - na) * u + (nc - na) * v).normalize_or(Vec3::Y),
+            )
+        };
         let (columns, rows) = (xs.len() as u32, zs.len() as u32);
 
         let (mut positions, mut normals, mut uvs) = (vec![], vec![], vec![]);
         // Height of the bed, which the shader compares to the water level whatever
         // the transform of the terrain, then the level of detail.
-        let mut beds = vec![];
+        let (mut beds, mut targets) = (vec![], vec![]);
         let mut vertex = |x: u32, z: u32, drop: f32| {
             let p = data.vertex_position(UVec2::new(x, z));
             let height = data.vertex_height(x, z);
+            let normal = data.vertex_normal(x, z);
             positions.push([p.x, height - drop, p.y]);
-            normals.push(data.vertex_normal(x, z).to_array());
+            normals.push(normal.to_array());
+            let (coarse, coarse_normal) = if morphs {
+                coarse_at(x, z)
+            } else {
+                (height, normal)
+            };
+            targets.push(MorphAttributes {
+                position: Vec3::Y * (coarse - height),
+                normal: coarse_normal - normal,
+                ..default()
+            });
             uvs.push((p / data.size() + 0.5).to_array());
             beds.push([height, (step as f32).log2()]);
         };
@@ -155,7 +201,23 @@ impl GroundTile {
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, beds)
         .with_inserted_indices(Indices::U32(indices))
+        .with_morph_targets(targets)
     }
+}
+
+/// What a tile shows of the coarser mesh, at first.
+pub(crate) fn unmorphed() -> MeshMorphWeights {
+    MeshMorphWeights::Value { weights: vec![0.0] }
+}
+
+/// How far a tile with `step` at a distance has turned into the next coarser mesh: it
+/// has, just as it changes to it, whether the camera comes or goes.
+fn morph_at(distance: f32, width: f32, step: u32, coarsest: u32) -> f32 {
+    if step * 2 > coarsest {
+        return 0.0;
+    }
+    let level = (distance / width.max(0.01)).max(1.0).log2() - step.ilog2() as f32;
+    smoothstep(0.4, 1.0, level)
 }
 
 /// Cells per quad at a distance, for a tile `width` metres wide.
@@ -168,7 +230,7 @@ fn step_at(distance: f32, width: f32) -> u32 {
 pub(crate) fn refine_ground(
     cameras: Cameras,
     terrains: Query<(&TerrainData, &GlobalTransform, &Children)>,
-    mut tiles: Query<(&mut GroundTile, &mut Mesh3d)>,
+    mut tiles: Query<(&mut GroundTile, &mut Mesh3d, &mut MeshMorphWeights)>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let start = Instant::now();
@@ -182,10 +244,17 @@ pub(crate) fn refine_ground(
         let mut late: Vec<_> = children
             .iter()
             .filter_map(|child| {
-                let tile = tiles.get(child).ok()?.0;
+                let (tile, _, mut weights) = tiles.get_mut(child).ok()?;
                 let distance = distance_to_box(&eyes, tile.low, tile.high);
                 let step_at = |distance| step_at(distance, width).min(tile.coarsest);
                 let step = step_at(distance);
+                // Smoothly, every frame, towards the coarser mesh.
+                let morph = morph_at(distance, width, tile.step, tile.coarsest);
+                if let MeshMorphWeights::Value { weights } = &mut *weights
+                    && weights.first().is_none_or(|w| (w - morph).abs() > 1e-3)
+                {
+                    *weights = vec![morph];
+                }
                 // Only coarsen once well inside the next level, to avoid flickering.
                 let stale = tile.stale || step < tile.step || step_at(distance * 0.85) > tile.step;
                 stale.then_some((distance, child, step))
@@ -196,11 +265,15 @@ pub(crate) fn refine_ground(
             if start.elapsed() > BUDGET {
                 return;
             }
-            let Ok((mut tile, mut mesh)) = tiles.get_mut(child) else {
+            let Ok((mut tile, mut mesh, mut weights)) = tiles.get_mut(child) else {
                 continue;
             };
             (tile.step, tile.stale) = (step, false);
             mesh.0 = meshes.add(tile.mesh(data, step));
+            let distance = distance_to_box(&eyes, tile.low, tile.high);
+            *weights = MeshMorphWeights::Value {
+                weights: vec![morph_at(distance, width, step, tile.coarsest)],
+            };
         }
     }
 }
@@ -239,7 +312,60 @@ pub(crate) fn water_mesh(data: &TerrainData, level: f32) -> Mesh {
 
 #[cfg(test)]
 mod tests {
+    use bevy::mesh::VertexAttributeValues;
+
     use super::*;
+
+    #[test]
+    fn a_tile_has_turned_into_the_coarser_mesh_when_it_changes() {
+        let width = 32.0;
+        // Coarsening when 0.85 of the distance asks for it, refining when it does.
+        let coarser = 2.0 * width / 0.85;
+        assert_eq!(step_at(coarser * 0.85 + 0.01, width), 2);
+        assert_eq!(morph_at(coarser, width, 1, COARSEST), 1.0);
+        assert_eq!(morph_at(coarser, width, 2, COARSEST), 0.0);
+        assert_eq!(morph_at(2.0 * width, width, 1, COARSEST), 1.0);
+        assert_eq!(morph_at(2.0 * width, width, 2, COARSEST), 0.0);
+        // The coarsest has nothing to turn into.
+        assert_eq!(morph_at(1e6, width, COARSEST, COARSEST), 0.0);
+        assert_eq!(morph_at(1e6, width, 2, 4), 1.0);
+    }
+
+    #[test]
+    fn a_whole_turned_mesh_is_the_coarser_one() {
+        let mut data = crate::data::tests::flat(UVec2::new(100, 70));
+        for (i, h) in data.heights.values.iter_mut().enumerate() {
+            *h = ((i * 7919) % 13) as f32;
+        }
+        let tile = &GroundTile::all(&data)[0];
+        let mesh = tile.mesh(&data, 2);
+        let Some(VertexAttributeValues::Float32x3(positions)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("no positions")
+        };
+        // Wholly turned into its target.
+        let positions: Vec<[f32; 3]> = positions
+            .iter()
+            .zip(mesh.morph_targets().unwrap())
+            .map(|(p, target)| (Vec3::from(*p) + target.position).to_array())
+            .collect();
+        // Flat cells of 1 m from the corner: a vertex at (x, z) is the cell (x, z).
+        let at = |x: u32, z: u32| {
+            let p = data.vertex_position(UVec2::new(x, z));
+            positions
+                .iter()
+                .find(|q| (q[0] - p.x).abs() < 1e-4 && (q[2] - p.y).abs() < 1e-4)
+                .unwrap()[1]
+        };
+        let h = |x, z| data.vertex_height(x, z);
+        // On the corners of the coarse quads, as they are; between, on their edges.
+        assert_eq!(at(4, 8), h(4, 8));
+        assert_eq!(at(6, 8), (h(4, 8) + h(8, 8)) / 2.0);
+        assert_eq!(at(4, 10), (h(4, 8) + h(4, 12)) / 2.0);
+        // In a quad, on its diagonal from (8, 4) to (4, 8).
+        assert_eq!(at(6, 6), (h(8, 4) + h(4, 8)) / 2.0);
+    }
 
     #[test]
     fn steps_double_with_distance() {
@@ -256,6 +382,7 @@ mod tests {
         for tile in &tiles {
             for step in [1, 2, 4, 8, 16, COARSEST] {
                 let mesh = tile.mesh(&data, step);
+                assert_eq!(mesh.morph_targets().unwrap().len(), mesh.count_vertices());
                 let vertices = mesh.count_vertices() as u32;
                 assert!(
                     mesh.indices()

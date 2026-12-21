@@ -9,7 +9,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use super::*;
 use crate::{
     GuardRails, Habitat, Landform, LandformKind, PlanNode, PlanNodeKind, PlanRoad, Prop,
-    RoadProfile, SurfaceRules, TreeDesign, trees::Dice,
+    RoadProfile, Structure, SurfaceRules, TreeDesign, trees::Dice,
 };
 
 /// How many cases to try: more of them with the variable `FUZZ`.
@@ -362,6 +362,7 @@ fn fuzz_absurd_terrains_do_not_panic() {
                 via: vec![odd2(dice, via); pick(dice, 3)],
                 tangents: vec![Some(odd2(dice, via)); pick(dice, 7)],
                 profile,
+                structure: [None, Some(Structure::Bridge), Some(Structure::Tunnel)][pick(dice, 3)],
             });
         }
         let odd_edge = [i32::MIN, i32::MAX, 0][pick(dice, 3)];

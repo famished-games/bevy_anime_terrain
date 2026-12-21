@@ -110,6 +110,11 @@ struct Changes {
 }
 
 impl Changes {
+    /// Only what needs no building changed, such as the props or the shafts of light.
+    fn is_empty(&self) -> bool {
+        !self.everything && self.areas.is_empty() && !self.roads && !self.layers
+    }
+
     fn all() -> Self {
         Self {
             everything: true,
@@ -218,7 +223,7 @@ type ToBuild<'w, 's> = Query<
     (
         Entity,
         &'static AnimeTerrain,
-        Option<&'static TerrainAssets>,
+        Option<&'static mut TerrainAssets>,
         Option<&'static TerrainData>,
     ),
     (With<Pending>, Without<Building>),
@@ -226,12 +231,12 @@ type ToBuild<'w, 's> = Query<
 
 pub(crate) fn start_builds(
     mut commands: Commands,
-    pending: ToBuild,
+    mut pending: ToBuild,
     mut library: PlantLibrary,
     server: Res<AssetServer>,
     images: Res<Assets<Image>>,
 ) {
-    for (entity, terrain, assets, data) in &pending {
+    for (entity, terrain, mut assets, data) in &mut pending {
         if let Some(path) = failed_image(terrain, &server) {
             error!("anime terrain {entity} cannot be built: {path} failed to load");
             commands.entity(entity).remove::<Pending>();
@@ -240,9 +245,18 @@ pub(crate) fn start_builds(
         let mut terrain = terrain.clone();
         terrain.repair();
         let terrain = &terrain;
-        let changes = assets.map_or_else(Changes::all, |assets| {
+        let changes = assets.as_ref().map_or_else(Changes::all, |assets| {
             Changes::between(&assets.built, terrain)
         });
+        // Nothing to compute: no task, which would hold back the next edits.
+        if let Some(assets) = &mut assets
+            && changes.is_empty()
+        {
+            assets.built = terrain.clone();
+            commands.entity(entity).remove::<Pending>();
+            continue;
+        }
+        let assets = assets.map(|assets| &*assets.into_inner());
         let shapes = if changes.layers {
             // Asks for all the missing files at once.
             let shapes: Vec<_> = terrain
@@ -374,6 +388,7 @@ pub(crate) fn finish_builds(
                         Generated,
                         tile,
                         Mesh3d(meshes.add(mesh)),
+                        crate::ground::unmorphed(),
                         MeshMaterial3d(ground.clone()),
                     ));
                     if !terrain.ground_casts_shadows {

@@ -112,6 +112,9 @@ struct FieldUniform {
     bunches: UVec4,
     bunches2: UVec4,
     scales: Vec4,
+    /// Where the middle and far meshes start, and by how much each plant changes early
+    /// or late.
+    fades: Vec4,
     clip: Mat4,
 }
 
@@ -723,6 +726,7 @@ fn prepare_plants(
                     ),
                     bunches2: UVec4::X * u32::from(data.meshes.painted),
                     scales: Vec3::from(data.meshes.scales).extend(0.0),
+                    fades: data.meshes.fades(data.starts),
                     clip: clip_from_world,
                 });
                 to.field

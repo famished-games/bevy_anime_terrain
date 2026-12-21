@@ -5,8 +5,8 @@ use std::{f32::consts::TAU, path::PathBuf};
 use bevy::{diagnostic::FrameTimeDiagnosticsPlugin, prelude::*, window::WindowCloseRequested};
 use bevy_anime_terrain::{
     AnimeTerrain, AnimeTerrainStyle, CenterLine, GrassSource, GuardRails, Habitat, HeightSource,
-    Horizon, Landform, LandformKind, LightShaft, PlanNodeKind, PlantMesh, Prop, RoadPlan,
-    RoadProfile, ScatterLayer, Shading, Surface, SurfaceRules, TerrainData, TerrainView,
+    Horizon, Landform, LandformKind, LightShaft, PlanHit, PlanNodeKind, PlantMesh, Prop, RoadPlan,
+    RoadProfile, ScatterLayer, Shading, Structure, Surface, SurfaceRules, TerrainData, TerrainView,
 };
 use bevy_egui::{
     EguiContexts,

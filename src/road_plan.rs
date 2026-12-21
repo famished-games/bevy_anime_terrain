@@ -4,7 +4,8 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::roads::{
-    Joint, Node, NodeKind, RoadNetwork, RoadProfile, Route, bezier, circle_reach, entry_radius,
+    Joint, Node, NodeKind, RoadNetwork, RoadProfile, Route, Span, Structure, bezier, circle_reach,
+    entry_radius,
 };
 
 /// What happens at a point where roads start, end or meet.
@@ -42,6 +43,9 @@ pub struct PlanRoad {
     pub tangents: Vec<Option<Vec2>>,
     #[serde(default)]
     pub profile: RoadProfile,
+    /// The whole road is a bridge or a tunnel. Cut it with a node where one starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structure: Option<Structure>,
 }
 
 impl PlanRoad {
@@ -184,6 +188,7 @@ impl RoadPlan {
             via: middle.to_vec(),
             tangents: vec![],
             profile,
+            structure: None,
         });
         let road = self.roads.len() - 1;
         for (point, tangent) in tangents.iter().enumerate().take(points.len()) {
@@ -416,6 +421,10 @@ impl RoadPlan {
             } else {
                 vec![]
             };
+            // A bridge only stays one if the whole road is.
+            if first.structure != second.structure {
+                first.structure = None;
+            }
             first.via.push(self.nodes[node].position);
             first.via.extend(second.via);
             first.to = second.to;
@@ -720,15 +729,90 @@ impl RoadPlan {
                     .into_iter()
                     .flatten(),
             );
+            let last = line.len() - 1;
             network.routes.push(Route {
                 profile: road.profile,
                 points: line,
                 start: joints[i][0],
                 end: joints[i][1],
-                spans: Vec::new(),
+                spans: road
+                    .structure
+                    .map(|kind| Span {
+                        kind,
+                        from: 0,
+                        to: last,
+                    })
+                    .into_iter()
+                    .collect(),
             });
         }
+        carry_through(&mut network);
         (network, too_short)
+    }
+}
+
+/// Joins into one route the roads that meet end to end where one of them is a bridge or a
+/// tunnel. Its grade then carries on smoothly, and only one track shapes the ground there.
+fn carry_through(network: &mut RoadNetwork) {
+    let reversed = |route: &mut Route| {
+        route.points.reverse();
+        for (_, direction) in &mut route.points {
+            *direction = -*direction;
+        }
+        let last = route.points.len() - 1;
+        route.spans.reverse();
+        for span in &mut route.spans {
+            (span.from, span.to) = (last - span.to, last - span.from);
+        }
+        std::mem::swap(&mut route.start, &mut route.end);
+    };
+    loop {
+        // A splice with two different routes, of the same profile, one with a structure.
+        let pair = (0..network.nodes.len()).find_map(|node| {
+            if network.nodes[node].kind != NodeKind::Splice {
+                return None;
+            }
+            let at = |joint: Option<Joint>| joint.is_some_and(|joint| joint.node == node);
+            let ends: Vec<(usize, bool)> = (network.routes.iter().enumerate())
+                .flat_map(|(i, route)| {
+                    [(i, true), (i, false)]
+                        .into_iter()
+                        .filter(move |(_, start)| at(if *start { route.start } else { route.end }))
+                })
+                .collect();
+            let [a, b] = ends[..] else { return None };
+            let (first, second) = (&network.routes[a.0], &network.routes[b.0]);
+            let joinable = a.0 != b.0
+                && first.profile == second.profile
+                && !(first.spans.is_empty() && second.spans.is_empty());
+            joinable.then_some((a, b))
+        });
+        let Some(((a, a_start), (b, b_start))) = pair else {
+            return;
+        };
+        let mut second = network.routes[b].clone();
+        if a_start {
+            reversed(&mut network.routes[a]);
+        }
+        if !b_start {
+            reversed(&mut second);
+        }
+        let first = &mut network.routes[a];
+        let offset = first.points.len() - 1;
+        first.points.extend(second.points.into_iter().skip(1));
+        for span in second.spans {
+            let span = Span {
+                from: span.from + offset,
+                to: span.to + offset,
+                ..span
+            };
+            match first.spans.last_mut() {
+                Some(last) if last.kind == span.kind && last.to == span.from => last.to = span.to,
+                _ => first.spans.push(span),
+            }
+        }
+        first.end = second.end;
+        network.routes.remove(b);
     }
 }
 
@@ -806,6 +890,42 @@ fn crossing_point(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> Option<Vec2> {
 mod tests {
     use super::*;
     use crate::roads::RoadMap;
+
+    #[test]
+    fn a_road_of_the_plan_can_be_a_tunnel() {
+        // A hill 20 m high between x = -20 and 20, the road cut where it starts and ends.
+        let hill = |p: Vec2| 20.0 * (1.0 - crate::data::smoothstep(10.0, 20.0, p.x.abs()));
+        let mut plan = RoadPlan::default();
+        let points = [-90.0, -15.0, 15.0, 90.0].map(|x| Vec2::new(x, 0.0));
+        for pair in points.windows(2) {
+            plan.draw_spline(pair, &[], RoadProfile::country(), 4.0);
+        }
+        assert_eq!(plan.roads.len(), 3);
+        let middle = plan
+            .roads
+            .iter()
+            .position(|road| {
+                plan.nodes[road.from].position.x.abs() < 20.0
+                    && plan.nodes[road.to].position.x.abs() < 20.0
+            })
+            .unwrap();
+        plan.roads[middle].structure = Some(Structure::Tunnel);
+        let map = RoadMap::new(&plan.network(), Vec2::splat(200.0), None, hill).unwrap();
+        // The hill keeps its top, with two mouths in it.
+        assert!(map.surface(Vec2::ZERO).is_none());
+        assert_eq!(map.shape(Vec2::ZERO, 20.0, 0.5), 20.0);
+        assert_eq!(map.portals.len(), 2);
+
+        // Saved and read again, it is still one.
+        let text = ron::to_string(&plan).unwrap();
+        assert!(text.contains("Tunnel"));
+        let back: RoadPlan = ron::from_str(&text).unwrap();
+        assert_eq!(back, plan);
+        // Older plans, without it, are on the ground.
+        let mut flat = plan.clone();
+        flat.roads[middle].structure = None;
+        assert!(!ron::to_string(&flat).unwrap().contains("structure"));
+    }
 
     fn line(plan: &mut RoadPlan, points: &[[f32; 2]]) {
         let points: Vec<Vec2> = points.iter().map(|p| Vec2::from_array(*p)).collect();
