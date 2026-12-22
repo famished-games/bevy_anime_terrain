@@ -20,9 +20,13 @@ use crate::{
 
 const GROUND_SHADER: &str = "embedded://bevy_anime_terrain/shaders/ground.wesl";
 
+/// An [`AnimeTerrainStyle`] as the shaders read it. A material of your own, given one, can
+/// have the light and the colours of the terrain: in its shader, import `Style` and what you
+/// need from `bevy_anime_terrain::shaders::common`. Make it again when the style changes.
+///
 /// Mirrors `Style` in common.wesl.
 #[derive(ShaderType, Clone, Debug, Default)]
-pub(crate) struct StyleUniform {
+pub struct StyleUniform {
     grass_a: Vec4,
     grass_b: Vec4,
     grass_shadow: Vec4,
@@ -64,7 +68,7 @@ pub(crate) fn linear(color: Color) -> Vec4 {
 }
 
 impl StyleUniform {
-    pub(crate) fn new(s: &AnimeTerrainStyle, data: &TerrainData, view: TerrainView) -> Self {
+    pub fn new(s: &AnimeTerrainStyle, data: &TerrainData, view: TerrainView) -> Self {
         let wind = s.wind_direction.normalize_or(Vec2::X);
         Self {
             grass_a: linear(s.grass[0]),

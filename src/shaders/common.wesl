@@ -2,7 +2,7 @@
 
 import bevy_pbr::render::mesh_view_bindings::{globals, lights, view};
 import bevy_pbr::render::mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT;
-import bevy_pbr::render::shadows::fetch_directional_shadow;
+import bevy_pbr::render::shadows::{fetch_directional_shadow, get_cascade_index, sample_directional_cascade};
 
 // Mirrors `StyleUniform` in material.rs.
 struct Style {
@@ -248,6 +248,25 @@ fn cloud_shadow(style: Style, world_xz: vec2<f32>, time: f32) -> f32 {
     return mix(1.0 - 0.75 * smoothstep(edge - 0.035, edge + 0.035, n), 1.0, style.cover.y);
 }
 
+// What the shadow maps let through, looked for `away` metres closer to the sun.
+fn sun_reaching(position: vec3<f32>, away: f32, frag_coord: vec2<f32>) -> f32 {
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    let view_z = (view.view_from_world * vec4<f32>(position, 1.0)).z;
+    if (away <= 0.0) {
+        return fetch_directional_shadow(0u, vec4<f32>(position, 1.0), up, view_z, frag_coord);
+    }
+    // As sharp as around the plant, if that map goes this far. Each begins, on the side of the
+    // sun, with what it shows: before that, nothing would ever be in the shade.
+    let light = &lights.directional_lights[0];
+    let at = vec4<f32>(position + (*light).direction_to_light * away, 1.0);
+    for (var i = get_cascade_index(0u, view_z); i < (*light).num_cascades; i++) {
+        if (((*light).cascades[i].clip_from_world * at).z < 0.995) {
+            return sample_directional_cascade(0u, i, at, up, frag_coord);
+        }
+    }
+    return 1.0;
+}
+
 // Uses the first directional light of the scene. Shadows are looked for `away` metres
 // closer to the sun, for what must not be in its own.
 fn sun(normal: vec3<f32>, position: vec3<f32>, frag_coord: vec2<f32>, away: f32) -> Light {
@@ -267,11 +286,7 @@ fn sun(normal: vec3<f32>, position: vec3<f32>, frag_coord: vec2<f32>, away: f32)
         // A coloured light is not a dimmer one.
         light.tint *= 1.0 + 0.55 * (1.0 - dot(light.tint, vec3<f32>(0.3, 0.59, 0.11)));
         if ((lights.directional_lights[0].flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u) {
-            let at = vec4<f32>(position + direction * away, 1.0);
-            // Of the same sharpness as around the plant.
-            let view_z = (view.view_from_world * vec4<f32>(position, 1.0)).z;
-            light.shadow = fetch_directional_shadow(
-                0u, at, vec3<f32>(0.0, 1.0, 0.0), view_z, frag_coord);
+            light.shadow = sun_reaching(position, away, frag_coord);
         }
     }
     return light;
@@ -296,6 +311,26 @@ fn through_leaf(style: Style, light: Light, color: vec3<f32>, position: vec3<f32
     let against = clamp(dot(way, light.direction) * 0.6 + 0.4, 0.0, 1.0);
     return color * vec3<f32>(1.25, 1.1, 0.35) * light.tint
         * (against * against * against * style.light.z * 1.5);
+}
+
+// The tones of painted leaves, for the trees and for what else has leaves. The whole plant
+// has a light and a dark side, by `normal`, and the `tone` of each leaf moves the border
+// between them. `lit`: what the shadows and the clouds let through. Same tones in
+// pictures.rs.
+fn leaf_color(style: Style, light: Light, petal: vec3<f32>, tone: f32, random: f32, normal: vec3<f32>, position: vec3<f32>, lit: f32) -> vec3<f32> {
+    let v = dot(normal, light.direction) * 0.5 + 0.5 + (tone - 0.5) * 0.6 + (random - 0.5) * 0.05;
+    let sky = mix(0.82, 1.12, smoothstep(-0.5, 0.7, normal.y));
+    // Teal in the shade, deeper in the hollows, with the top of each bunch still drawn.
+    let dark = petal * vec3<f32>(0.27, 0.47, 0.56) * sky
+        * mix(0.72, 1.0, smoothstep(0.16, 0.2, v)) * mix(1.0, 1.28, smoothstep(0.56, 0.6, v));
+    let middle = petal * mix(vec3<f32>(0.58, 0.76, 0.74), vec3<f32>(0.96, 0.98, 0.9), smoothstep(0.54, 0.58, v));
+    let bright = petal * vec3<f32>(1.16, 1.12, 0.96) + vec3<f32>(0.035, 0.035, 0.0);
+    let sunny = smoothstep(0.37, 0.41, v) * lit;
+    let warm = light.tint * grazing_light(style, sunny);
+    var color = mix(shaded(style, petal, dark) * sky, middle * warm, sunny);
+    color = mix(color, bright * light.tint, smoothstep(0.77, 0.81, v) * lit);
+    // The thin edges of the crown let more of it through than its heart.
+    return color + through_leaf(style, light, petal, position) * lit * (0.35 + 0.65 * tone);
 }
 
 // The colour of the air in a direction: golden around a low sun.

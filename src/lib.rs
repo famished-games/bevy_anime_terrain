@@ -65,7 +65,7 @@ pub use inspect::TerrainView;
 pub use landforms::{Landform, LandformKind};
 pub use layers::{Habitat, PlantMesh, ScatterLayer, Shading};
 pub use light::{StyledSun, StyledView};
-pub use material::GroundMaterial;
+pub use material::{GroundMaterial, StyleUniform};
 pub use noise::{fbm, noise};
 pub use pictures::draw_plant;
 pub use props::Prop;

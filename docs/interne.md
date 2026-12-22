@@ -69,8 +69,9 @@ des valeurs de `TerrainView` : ils échouent si l'un change sans l'autre. Resten
 * `Job` dans `plants.rs` et `cull.wesl` ;
 * `FieldUniform` dans `cull.rs` et `Field` dans `plant_field.wesl` ;
 * `RoadUniform`, `StyledView`, `InspectUniform`, `PortalUniform` et leurs shaders ;
-* les tons du feuillage : `foliage` dans `plant.wesl` et `draw_plant` dans `pictures.rs`,
-  sinon un arbre change de couleur en devenant une image ;
+* les tons du feuillage : `leaf_color` dans `common.wesl` et `draw_plant` dans `pictures.rs`,
+  sinon un arbre change de couleur en devenant une image. Les plantes de `bevy_garden` se
+  servent aussi de `leaf_color`, et `bevy_garden/blender/look.py` les imite dans Blender ;
 * les valeurs de `TerrainView` et leurs couleurs : `inspect.rs` et `inspect.wesl`.
 
 Les shaders sont inclus dans le programme : il faut recompiler après chaque changement.

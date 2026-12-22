@@ -270,6 +270,52 @@ impl TerrainData {
         self.dirty = Some(self.dirty.map_or(rect, |dirty| dirty.union(rect)));
     }
 
+    /// Changes the amount of grass, from 0 to 1, of every texel within `radius` of a point:
+    /// `change` is given where the texel is and its amount, and returns the new one. Roads
+    /// stay as they are. As [`Self::paint`], it is meant for the game, and visible on the
+    /// next frame.
+    ///
+    /// The grass is drawn between the texels, [`Self::texel_size`] apart: to be rid of it up
+    /// to an edge, clear a little beyond.
+    pub fn edit_grass(
+        &mut self,
+        center: Vec2,
+        radius: f32,
+        mut change: impl FnMut(Vec2, f32) -> f32,
+    ) {
+        let to_texel = self.resolution.as_vec2() / self.size;
+        let limit = self.resolution.as_vec2();
+        let low = (center - radius + self.size * 0.5) * to_texel;
+        let high = (center + radius + self.size * 0.5) * to_texel;
+        if radius <= 0.0 || high.cmple(Vec2::ZERO).any() || low.cmpge(limit).any() {
+            return;
+        }
+        let min = low.max(Vec2::ZERO).as_uvec2();
+        let max = high.ceil().min(limit).as_uvec2();
+        for y in min.y..max.y {
+            for x in min.x..max.x {
+                let p = (Vec2::new(x as f32, y as f32) + 0.5) / to_texel - self.size * 0.5;
+                if self.paved.get(x, y) || p.distance(center) > radius {
+                    continue;
+                }
+                let index = self.mask.index(x, y);
+                let value = &mut self.mask.values[index];
+                *value = (change(p, *value as f32 / 255.0).clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+        // The baked normals read their neighbours, hence the one-texel margin.
+        let rect = URect {
+            min: min.saturating_sub(UVec2::ONE),
+            max: (max + 1).min(self.resolution),
+        };
+        self.dirty = Some(self.dirty.map_or(rect, |dirty| dirty.union(rect)));
+    }
+
+    /// Distance between two texels of the grass, in metres.
+    pub fn texel_size(&self) -> f32 {
+        (self.size / self.resolution.as_vec2()).max_element()
+    }
+
     /// First point where a local-space ray meets the ground.
     pub fn raycast(&self, ray: Ray3d, max_distance: f32) -> Option<Vec3> {
         let cell = self.size / self.cells.as_vec2();
@@ -442,6 +488,24 @@ pub(crate) mod tests {
         assert!((hit.y - 2.5).abs() < 1e-2, "{hit}");
         let outside = Ray3d::new(Vec3::new(20.0, 10.0, 0.0), Dir3::NEG_Y);
         assert!(t.raycast(outside, 50.0).is_none());
+    }
+
+    #[test]
+    fn edited_grass_comes_back_as_it_was() {
+        let mut t = slope();
+        t.paint(Vec2::ONE, 1.0, -0.4);
+        let before = t.mask.values.clone();
+        let mut kept = vec![];
+        t.edit_grass(Vec2::ZERO, 1.5, |p, amount| {
+            kept.push((p, amount));
+            0.0
+        });
+        assert_eq!(t.grass_at(Vec2::ZERO), 0.0);
+        assert_eq!(t.grass_at(Vec2::new(2.0, 0.0)), 1.0);
+        t.edit_grass(Vec2::ZERO, 1.5, |p, _| {
+            kept.iter().find(|(q, _)| *q == p).unwrap().1
+        });
+        assert_eq!(t.mask.values, before);
     }
 
     #[test]

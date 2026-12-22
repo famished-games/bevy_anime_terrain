@@ -2,7 +2,7 @@
 
 import bevy_pbr::render::mesh_view_bindings::{globals, view};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
-import package::shaders::common::{Light, apply_haze, clouded, cloud_shadow, gust_sheen, snowed, squall, dapple, decode_normal, far_blur, grass_color, grazing_light, shaded, sun, through_leaf, value_noise};
+import package::shaders::common::{Light, apply_haze, clouded, cloud_shadow, gust_sheen, snowed, squall, dapple, decode_normal, far_blur, grass_color, grazing_light, leaf_color, shaded, sun, through_leaf, value_noise};
 import package::shaders::plant_field::{Field, Plant, CARD, MASKS, OWN, SMOOTH_LEAF, TREE, card_side, card_uv, placed, swayed};
 import package::shaders::inspect::{GRASS, LEAVES, PICTURES, SOLID, inspected};
 @if(TRIANGLES)
@@ -257,26 +257,12 @@ fn normal_of(in: Varyings, across: vec3<f32>) -> vec3<f32> {
     return facing / max(length(facing), 1e-9);
 }
 
-// Painted leaves: the crown has a light and a dark side as a whole, and the tone of each
-// leaf moves the border between them. Same tones in pictures.rs.
+// Painted leaves: see `leaf_color` in common.wesl.
 fn foliage(in: Varyings, plain: vec3<f32>, tone: f32, normal: vec3<f32>, opacity: f32) -> vec4<f32> {
-    let petal = plain * in.mood;
     // Out of its own shadow, but not of that of the others.
-    var light = sun(normal, in.world_position, in.clip.xy, in.root.w);
+    let light = sun(normal, in.world_position, in.clip.xy, in.root.w);
     let lit = smoothstep(0.25, 0.75, light.shadow * in.traits.w) * clouded(field.style);
-    let v = dot(normal, light.direction) * 0.5 + 0.5 + (tone - 0.5) * 0.6 + (in.traits.x - 0.5) * 0.05;
-    let sky = mix(0.82, 1.12, smoothstep(-0.5, 0.7, normal.y));
-    // Teal in the shade, deeper in the hollows, with the top of each bunch still drawn.
-    let dark = petal * vec3<f32>(0.27, 0.47, 0.56) * sky
-        * mix(0.72, 1.0, smoothstep(0.16, 0.2, v)) * mix(1.0, 1.28, smoothstep(0.56, 0.6, v));
-    let middle = petal * mix(vec3<f32>(0.58, 0.76, 0.74), vec3<f32>(0.96, 0.98, 0.9), smoothstep(0.54, 0.58, v));
-    let bright = petal * vec3<f32>(1.16, 1.12, 0.96) + vec3<f32>(0.035, 0.035, 0.0);
-    let sunny = smoothstep(0.37, 0.41, v) * lit;
-    let warm = light.tint * grazing_light(field.style, sunny);
-    var color = mix(shaded(field.style, petal, dark) * sky, middle * warm, sunny);
-    color = mix(color, bright * light.tint, smoothstep(0.77, 0.81, v) * lit);
-    // The thin edges of the crown let more of it through than its heart.
-    color += through_leaf(field.style, light, petal, in.world_position) * lit * (0.35 + 0.65 * tone);
+    var color = leaf_color(field.style, light, plain * in.mood, tone, in.traits.x, normal, in.world_position, lit);
     color *= (1.0 - in.traits.z * field.style.wind_detail.z * 0.3);
     color = snowed(field.style, light, color, normal, tone);
     return vec4<f32>(seen_as(in, apply_haze(field.style, color, in.world_position), normal, light), opacity);

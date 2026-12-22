@@ -303,7 +303,7 @@ pub fn draw_plant(
         let color = (own + tint * t.look[2] + center * t.look[3]) / cover;
         let step = |from: f32, to: f32, v: f32| ((v - from) / (to - from)).clamp(0.0, 1.0);
         let color = if painted && t.look[2] > 0.3 * cover {
-            // `foliage` in plant.wesl.
+            // `leaf_color` in common.wesl.
             let tone = 0.5 + (t.look[2] / cover - 0.86) * 1.5;
             let v = normal.dot(sun) * 0.5 + 0.5 + (tone - 0.5) * 0.6;
             let sky = 0.82 + 0.3 * step(-0.5, 0.7, normal.y);
