@@ -11,11 +11,11 @@ use bevy::{
 };
 
 use crate::{
-    AnimeTerrainStyle, Habitat, ScatterLayer, Shading, TerrainData,
+    AnimeTerrainStyle, Habitat, PlantMesh, ScatterLayer, Shading, TerrainData,
     horizon::Horizon,
     inspect::{TerrainView, TriangleKey},
-    plants::PlantShape,
-    roads::{MOUTH, RoadMap},
+    plants::{Distances, PlantShape},
+    roads::{MOUTH, Portal, RoadMap},
 };
 
 const GROUND_SHADER: &str = "embedded://bevy_anime_terrain/shaders/ground.wesl";
@@ -175,6 +175,12 @@ pub(crate) struct PortalUniform {
 }
 
 impl PortalUniform {
+    /// Where the ground opens, at most: around which point, and how far.
+    pub(crate) fn reach(portal: &Portal) -> (Vec2, f32) {
+        let depth = MOUTH + 2.5;
+        (portal.center.xz(), depth.hypot(portal.half_width + 0.1))
+    }
+
     pub(crate) fn new(roads: Option<&RoadMap>) -> Self {
         let mut uniform = Self::default();
         let portals = roads.into_iter().flat_map(|roads| &roads.portals);
@@ -221,17 +227,16 @@ impl LayerUniform {
         Self {
             tints: layer.tints.map(linear),
             center: linear(layer.center),
-            shape: Vec4::new(
-                layer.height,
-                layer.width,
-                layer.full_density_distance.max(0.01),
-                layer.min_density.clamp(0.01, 1.0),
-            ),
+            shape: Vec4::new(layer.height, layer.width, 0.0, 0.0),
             misc: Vec4::new(
                 plants_per_chunk as f32,
                 layer.wind_response,
                 f32::from(layer.shading == Shading::Relief),
-                f32::from(layer.shading == Shading::Faceted),
+                match (layer.shading, &layer.mesh) {
+                    (Shading::Faceted, PlantMesh::Rock) => 2.0,
+                    (Shading::Faceted, _) => 1.0,
+                    _ => 0.0,
+                },
             ),
             habitat: Vec4::new(
                 on([Habitat::Grass, Habitat::Soil]),
@@ -248,7 +253,7 @@ impl LayerUniform {
             scatter: Vec4::new(
                 0.6 / layer.density.max(0.01).sqrt(),
                 layer.size_variation.clamp(0.0, 0.95),
-                layer.max_distance.max(0.01),
+                0.0,
                 chunks.y as f32,
             ),
             grid: UVec4::new(chunks.x, seed, cells.x, cells.y),
@@ -260,14 +265,26 @@ impl LayerUniform {
         self.surfaces.w > 0.5
     }
 
-    pub(crate) fn set_time(&mut self, seconds: f32) {
+    /// What changes from one frame to the next, or with the quality.
+    pub(crate) fn set(&mut self, seconds: f32, distances: &Distances) {
         self.clock.x = seconds;
+        (self.shape.z, self.shape.w) = (distances.full_density, distances.min_density);
+        self.scatter.z = distances.end;
     }
+}
+
+/// What the shader of a ground must do besides painting it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct GroundKey {
+    triangles: TriangleKey,
+    /// 1 where tunnels open it.
+    mouths: u32,
 }
 
 /// Material of the ground.
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
-#[bind_group_data(TriangleKey)]
+#[bind_group_data(GroundKey)]
 pub struct GroundMaterial {
     #[uniform(0)]
     pub(crate) style: StyleUniform,
@@ -285,11 +302,17 @@ pub struct GroundMaterial {
     pub(crate) rock: Handle<Image>,
     #[uniform(8)]
     pub(crate) portals: PortalUniform,
+    /// See broad.rs.
+    #[texture(9)]
+    pub(crate) broad: Handle<Image>,
 }
 
-impl From<&GroundMaterial> for TriangleKey {
+impl From<&GroundMaterial> for GroundKey {
     fn from(material: &GroundMaterial) -> Self {
-        Self::new(material.style.triangles())
+        Self {
+            triangles: TriangleKey::new(material.style.triangles()),
+            mouths: u32::from(material.portals.count.x > 0),
+        }
     }
 }
 
@@ -310,7 +333,13 @@ impl Material for GroundMaterial {
         _: &MeshVertexBufferLayoutRef,
         key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        key.bind_group_data.specialize(descriptor);
+        let GroundKey { triangles, mouths } = key.bind_group_data;
+        triangles.specialize(descriptor);
+        if mouths == 1
+            && let Some(fragment) = &mut descriptor.fragment
+        {
+            fragment.shader_defs.push("MOUTHS".into());
+        }
         Ok(())
     }
 }

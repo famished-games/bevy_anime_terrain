@@ -12,7 +12,7 @@ use bevy::{
 };
 
 use crate::{
-    BuiltinPlants, PlantMesh, ScatterLayer, TreeDetail,
+    BuiltinPlants, PlantMesh, ScatterLayer, Shading, TerrainQuality, TreeDetail,
     material::{LayerUniform, StyleUniform},
 };
 
@@ -38,11 +38,13 @@ pub(crate) struct PlantLayer {
     pub surfaces: Handle<Image>,
     pub heights: Handle<Image>,
     pub cover: Handle<Image>,
-    /// Bunches of leaves, for the trees.
-    pub leaves: Handle<Image>,
+    /// Bunches of leaves for the trees, stones for the boulders.
+    pub painting: Handle<Image>,
     /// If the far mesh is a card: what is on it.
     pub picture: Option<Handle<Image>>,
     pub haze_end: f32,
+    /// Those of `shared`, at the present quality.
+    pub distances: Distances,
     pub grid: Arc<PlantGrid>,
     /// False for the chunks outside of every patch of this plant.
     pub inhabited: Option<Arc<Vec<bool>>>,
@@ -55,13 +57,55 @@ pub(crate) struct LayerData {
     /// Plants in a chunk next to the camera.
     pub count: u32,
     pub meshes: LayerMeshes,
-    /// Distances of the middle and far meshes.
-    pub starts: [f32; 2],
+    pub distances: Distances,
     /// Room around the ground of a chunk for its plants: sideways, and upwards.
     pub margin: Vec2,
-    pub max_distance: f32,
-    pub full_density_distance: f32,
+}
+
+/// Where the plants of a layer get fewer, then simpler, and vanish.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Distances {
+    pub full_density: f32,
     pub min_density: f32,
+    /// Where the middle and far meshes start.
+    pub starts: [f32; 2],
+    pub end: f32,
+    /// The ground takes their colour from there on.
+    fixed_end: bool,
+}
+
+impl Distances {
+    pub(crate) fn new(layer: &ScatterLayer) -> Self {
+        Self {
+            full_density: layer.full_density_distance.max(0.01),
+            min_density: layer.min_density.clamp(0.01, 1.0),
+            starts: starts(layer),
+            end: layer.max_distance.max(0.01),
+            fixed_end: layer.shading == Shading::Relief,
+        }
+    }
+
+    pub(crate) fn at(self, quality: &TerrainQuality) -> Self {
+        let plants = quality.plants.clamp(0.05, 8.0);
+        let end = quality.plant_distance.clamp(0.05, 8.0);
+        Self {
+            full_density: self.full_density * plants,
+            starts: self.starts.map(|start| start * plants),
+            end: if self.fixed_end {
+                self.end
+            } else {
+                self.end * end
+            },
+            ..self
+        }
+    }
+
+    /// Part of the plants the compute shader still draws at a distance. Keep in sync with
+    /// cull.wesl.
+    fn needed_density(&self, distance: f32) -> f32 {
+        let density = (self.full_density / distance.max(0.01)).powf(1.5);
+        (density.clamp(self.min_density, 1.0) * 1.1).min(1.0)
+    }
 }
 
 /// Some plants of a chunk to consider. Mirrors `Job` in cull.wesl.
@@ -89,7 +133,7 @@ impl PlantLayer {
         shadow: bool,
         jobs: &mut Vec<Job>,
     ) -> [u32; LEVELS] {
-        let (grid, data) = (&self.grid, &self.shared);
+        let (grid, data, distances) = (&self.grid, &self.shared, &self.distances);
         let side = data.size / grid.count.as_vec2();
         let cell = |p: Vec2| ((p + data.size * 0.5) / side).floor();
         let from = cell(eye.xz() - range).max(Vec2::ZERO);
@@ -123,9 +167,9 @@ impl PlantLayer {
                 // Nobody counts the leaves of a shadow.
                 [_, Some(_), _] if shadow => (1, 1),
                 _ if shadow => (0, 0),
-                _ => data.meshes.levels(distance, farthest, data.starts),
+                _ => data.meshes.levels(distance, farthest, distances.starts),
             };
-            let needed = needed_density(distance, data.full_density_distance, data.min_density);
+            let needed = distances.needed_density(distance);
             let count = ((data.count as f32 * needed).ceil() as u32).min(data.count);
             // Room for all of them with each mesh they may use.
             for level in nearest..=last {
@@ -151,13 +195,6 @@ impl PlantLayer {
 fn reaches(plane: Vec4, low: Vec3, high: Vec3) -> bool {
     let n = plane.truncate();
     n.dot(Vec3::select(n.cmpgt(Vec3::ZERO), high, low)) + plane.w >= 0.0
-}
-
-/// Part of the plants the compute shader still draws at a distance. Keep in sync with
-/// cull.wesl.
-fn needed_density(distance: f32, full_density_distance: f32, min_density: f32) -> f32 {
-    let density = (full_density_distance / distance.max(0.01)).powf(1.5);
-    (density.clamp(min_density, 1.0) * 1.1).min(1.0)
 }
 
 /// The grid of chunks, common to all layers.
@@ -678,15 +715,19 @@ mod tests {
     /// 400 m by 400 m, flat, 100 plants per chunk of 10 m.
     fn layer() -> PlantLayer {
         let shape = triangle();
+        let distances = Distances {
+            full_density: 20.0,
+            min_density: 0.1,
+            starts: [15.0, 50.0],
+            end: 300.0,
+            fixed_end: false,
+        };
         let shared = LayerData {
             size: Vec2::splat(400.0),
             count: 100,
             meshes: LayerMeshes::new([Some(&shape), Some(&shape), Some(&shape)]),
-            starts: [15.0, 50.0],
+            distances,
             margin: Vec2::ONE,
-            max_distance: 300.0,
-            full_density_distance: 20.0,
-            min_density: 0.1,
         };
         PlantLayer {
             style: default(),
@@ -695,9 +736,10 @@ mod tests {
             surfaces: default(),
             heights: default(),
             cover: default(),
-            leaves: default(),
+            painting: default(),
             picture: None,
             haze_end: 1000.0,
+            distances,
             grid: Arc::new(PlantGrid {
                 count: UVec2::splat(40),
                 heights: vec![Vec2::ZERO; 1600],
@@ -782,7 +824,7 @@ mod tests {
             [0, 0, 2]
         );
         let data = layer().shared.clone();
-        let level = |d| data.meshes.level(d, data.starts);
+        let level = |d| data.meshes.level(d, data.distances.starts);
         assert_eq!([10.0, 20.0, 42.0, 52.0].map(level), [0, 1, 1, 2]);
         // As before these distances could be chosen.
         assert_eq!(starts(&ScatterLayer::grass()), [16.5, 44.0]);
@@ -791,6 +833,29 @@ mod tests {
             ..ScatterLayer::poppies()
         };
         assert_eq!(starts(&poppies), [15.0, 50.0]);
+    }
+
+    #[test]
+    fn a_lower_quality_draws_fewer_plants() {
+        let mut layer = layer();
+        let count = |layer: &PlantLayer| {
+            let end = layer.distances.end;
+            let drawn = layer.plan(Vec3::Y * 2.0, &[], end, false, &mut Vec::new());
+            (drawn.iter().sum::<u32>(), drawn[0])
+        };
+        let high = count(&layer);
+        layer.distances = layer.shared.distances.at(&TerrainQuality::HIGH);
+        assert_eq!(count(&layer), high);
+        layer.distances = layer.shared.distances.at(&TerrainQuality::LOW);
+        let low = count(&layer);
+        assert!(
+            low.0 * 4 < high.0 * 3 && low.1 * 2 < high.1,
+            "{low:?} {high:?}"
+        );
+
+        // The ground takes the colour of these where they end: it would not move.
+        let poppies = Distances::new(&ScatterLayer::poppies());
+        assert_eq!(poppies.at(&TerrainQuality::LOW).end, poppies.end);
     }
 
     #[test]

@@ -47,13 +47,6 @@ impl<T: Copy> Grid<T> {
             self.values[start..start + width].copy_from_slice(row);
         }
     }
-
-    pub(crate) fn map<U>(&self, value: impl Fn(&T) -> U) -> Grid<U> {
-        Grid {
-            rect: self.rect,
-            values: self.values.iter().map(value).collect(),
-        }
-    }
 }
 
 /// Depth of the water, in metres, at which the maps saturate. Same value in ground.wesl.
@@ -362,23 +355,29 @@ impl TerrainData {
         let center = |x: u32, y: u32| (UVec2::new(x, y).as_vec2() + 0.5) * texel - self.size * 0.5;
         let grass = |x: u32, y: u32| self.mask.get(x, y);
 
-        // The relief, with the neighbours of the rectangle.
+        // The relief and the variation of colour, with the neighbours of the rectangle. By
+        // blocks, which stay in the same cells of the noise.
+        const BLOCK: usize = 32;
         let min = rect.min.saturating_sub(UVec2::ONE);
         let max = (rect.max + 1).min(self.resolution);
         let width = max.x - min.x;
-        let mut lumps = Vec::with_capacity((width * (max.y - min.y)) as usize);
-        for y in min.y..max.y {
-            for x in min.x..max.x {
-                let presence = self.bare_relief.lerp(1.0, grass(x, y) as f32 / 255.0);
-                lumps.push(if presence * self.relief_height == 0.0 {
-                    0.0
-                } else {
-                    let lump = relief(center(x, y) / self.relief_size, self.seed);
-                    lump * self.relief_height * presence
-                });
+        let mut noises = vec![(0.0, 0.0); (width * (max.y - min.y)) as usize];
+        for left in (min.x..max.x).step_by(BLOCK) {
+            for (y, row) in (min.y..).zip(noises.chunks_mut(width as usize)) {
+                let row = row[(left - min.x) as usize..].iter_mut().take(BLOCK);
+                for (x, (lump, shade)) in (left..).zip(row) {
+                    let p = center(x, y);
+                    let presence = self.bare_relief.lerp(1.0, grass(x, y) as f32 / 255.0);
+                    if presence * self.relief_height != 0.0 {
+                        let relief = relief(p / self.relief_size, self.seed);
+                        *lump = relief * self.relief_height * presence;
+                    }
+                    *shade = fbm(p / self.color_patch_size, 2, self.seed ^ 0xC010);
+                }
             }
         }
-        let lump = |x: u32, y: u32| lumps[((y - min.y) * width + x - min.x) as usize];
+        let noises = |x: u32, y: u32| noises[((y - min.y) * width + x - min.x) as usize];
+        let lump = |x: u32, y: u32| noises(x, y).0;
 
         let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         let mut pixels = Vec::with_capacity((rect.width() * rect.height() * 4) as usize);
@@ -399,12 +398,11 @@ impl TerrainData {
                     ground.z / ground.y - slope.y,
                 )
                 .normalize();
-                let shade = fbm(p / self.color_patch_size, 2, self.seed ^ 0xC010);
                 // 0 is for roads only, where even what grows anywhere does not.
                 let paved = self.paved.get(x, y);
                 pixels.extend([
                     if paved { 0 } else { grass(x, y).max(4) },
-                    byte(smoothstep(-0.28, 0.28, shade)),
+                    byte(smoothstep(-0.28, 0.28, noises(x, y).1)),
                     byte(normal.x * 0.5 + 0.5),
                     byte(normal.z * 0.5 + 0.5),
                 ]);

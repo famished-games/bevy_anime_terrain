@@ -333,6 +333,30 @@ fn leaf_color(style: Style, light: Light, petal: vec3<f32>, tone: f32, random: f
     return color + through_leaf(style, light, petal, position) * lit * (0.35 + 0.65 * tone);
 }
 
+// 0 under `edge` and 1 over it, with a border as wide as a pixel: `pixel` is how much `v`
+// changes from one to the next.
+fn above(edge: f32, v: f32, pixel: f32) -> f32 {
+    return clamp((v - edge) / max(pixel, 0.0001) + 0.5, 0.0, 1.0);
+}
+
+// Stone, and whatever has flat faces: three tones in the sun, three in the shade, as for the
+// leaves of the trees. `sun`: how much the face looks at it, `middle` for most of them.
+// `side`: over 0 on the side of the sun. `sky`: how much the face looks at the sky, 0 for
+// most. `lit`: what the shadows and the clouds let through.
+fn stone_color(style: Style, light: Light, base: vec3<f32>, shadow: vec3<f32>, sun: f32, middle: vec2<f32>, side: f32, sky: f32, lit: f32) -> vec3<f32> {
+    let in_sun = max(fwidth(sun), 0.001);
+    let in_sky = max(fwidth(sky), 0.001);
+    let deep = shaded(style, base, shadow);
+    var dark = mix(deep, deep * vec3<f32>(1.38, 1.22, 1.16), above(-0.18, sky, in_sky));
+    dark = mix(dark, deep * vec3<f32>(1.95, 1.62, 1.36), above(0.22, sky, in_sky));
+    var sunny = mix(base * vec3<f32>(0.72, 0.69, 0.75), base, above(middle.x, sun, in_sun));
+    sunny = mix(sunny, base * vec3<f32>(1.24, 1.19, 1.07), above(middle.y, sun, in_sun));
+    // No two faces are quite the same.
+    sunny *= 1.0 + clamp(sun - middle.y, -0.3, 0.3) * 0.25;
+    let shown = lit * above(0.0, side, max(fwidth(side), 0.001));
+    return mix(dark, sunny * light.tint * grazing_light(style, shown), shown);
+}
+
 // The colour of the air in a direction: golden around a low sun.
 fn air(style: Style, way: vec3<f32>) -> vec3<f32> {
     var to_sun = vec3<f32>(0.0, 1.0, 0.0);
@@ -407,11 +431,6 @@ fn grass_color(style: Style, light: Light, jitter: f32, variation: f32) -> vec3<
     return cel(style, light, jitter, base, shadow, style.grass_highlight.rgb);
 }
 
-fn dirt_color(style: Style, light: Light, jitter: f32, variation: f32) -> vec3<f32> {
-    let base = mix(style.dirt_a.rgb, style.dirt_b.rgb, variation);
-    return cel(style, light, jitter, base, style.dirt_shadow.rgb, style.dirt_a.rgb);
-}
-
 fn apply_haze(style: Style, color: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
     return hazed(style, weathered(style, color), position);
 }
@@ -419,6 +438,9 @@ fn apply_haze(style: Style, color: vec3<f32>, position: vec3<f32>) -> vec3<f32> 
 // The same, for a colour which already went through `weathered`.
 fn hazed(style: Style, color: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
     let d = distance(position, view.world_position);
-    let far = air(style, (position - view.world_position) / max(d, 1e-3));
-    return mix(color, far, smoothstep(style.extent.z, style.extent.w, d));
+    let hidden = smoothstep(style.extent.z, style.extent.w, d);
+    if (hidden <= 0.0) {
+        return color;
+    }
+    return mix(color, air(style, (position - view.world_position) / max(d, 1e-3)), hidden);
 }

@@ -1,27 +1,21 @@
 //! Interactive demo: `cargo run --example demo`
 //!
-//! With `SHOT=file.png` in the environment, saves one picture and quits.
-//! `VIEW=x,y,z,tx,ty,tz` places the camera, `SCENE=0..9` picks the scene,
-//! `SIZE=1000` sets the side of the terrain in metres and `PAINT=1` digs a ring, to
-//! check painting without a mouse. `SUN=-3` sets the height of the sun, in degrees.
-//! `PREPASS=1` gives the camera depth, normal and motion prepasses, and ambient occlusion
-//! read from them.
+//! See `common/mod.rs` to take pictures instead. In the environment too: `SCENE=0..9` picks
+//! the scene, `SIDE=1000` sets the side of the terrain in metres and `PAINT=1` digs a ring,
+//! to check painting without a mouse. `PREPASS=1` gives the camera depth, normal and motion
+//! prepasses, and ambient occlusion read from them.
 
 use std::env;
 
 use bevy::{
-    core_pipeline::{
-        prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass},
-        tonemapping::Tonemapping,
-    },
+    core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass, NormalPrepass},
     diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
-    light::CascadeShadowConfigBuilder,
     prelude::*,
-    render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
-    window::PresentMode,
 };
 use bevy_anime_terrain::prelude::*;
+
+mod common;
 
 type Scene = (fn() -> AnimeTerrain, fn() -> AnimeTerrainStyle);
 
@@ -184,38 +178,25 @@ impl CurrentScene {
     }
 }
 
-fn main() {
-    let shot = env::var("SHOT").ok();
-    let window = Window {
-        title: "bevy_anime_terrain".into(),
-        resolution: (1280, 720).into(),
-        present_mode: if shot.is_some() {
-            PresentMode::AutoNoVsync
-        } else {
-            PresentMode::AutoVsync
-        },
-        ..default()
-    };
-    let mut app = App::new();
-    app.add_plugins((
-        DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(window),
-            ..default()
-        }),
-        FrameTimeDiagnosticsPlugin::default(),
-        AnimeTerrainPlugin,
-    ))
-    .add_systems(Startup, setup)
-    .add_systems(Update, (walk, orbit, paint, keys, place_cube, show_fps))
-    .add_systems(
-        PostUpdate,
-        add_prepass.run_if(resource_exists::<PrepassCheck>),
-    );
-    if let Some(path) = shot {
-        app.insert_resource(Shot(path))
-            .add_systems(Update, take_shot);
+fn main() -> AppExit {
+    let mut app = common::app("bevy_anime_terrain");
+    app.add_systems(Startup, setup)
+        .add_systems(Update, (dig, place_cube))
+        .add_systems(
+            PostUpdate,
+            add_prepass.run_if(resource_exists::<PrepassCheck>),
+        );
+    if !common::pictures() {
+        app.add_plugins(FrameTimeDiagnosticsPlugin::default())
+            .add_systems(Startup, write_help)
+            .add_systems(Update, (walk, orbit, paint, keys, show_fps));
     }
-    app.run();
+    app.run()
+}
+
+/// Reads a number in the environment.
+fn number<T: std::str::FromStr>(name: &str) -> Option<T> {
+    env::var(name).ok()?.parse().ok()
 }
 
 #[derive(Component)]
@@ -247,40 +228,18 @@ struct Fps;
 
 fn setup(
     mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    shots: Option<ResMut<common::Shots>>,
 ) {
-    let scene = env::var("SCENE")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0)
-        % SCENES.len();
-    let size = env::var("SIZE")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(SIZES[0]);
+    let scene = number("SCENE").unwrap_or(0) % SCENES.len();
+    let size = number("SIDE").unwrap_or(SIZES[0]);
     let current = CurrentScene { index: scene, size };
     commands.insert_resource(ClearColor(current.style().haze));
-    let mut style = current.style();
-    if let Some(height) = env::var("SUN").ok().and_then(|s| s.parse().ok()) {
-        style.sun.y = height;
-    }
-    commands.spawn((current.terrain(), style));
+    commands.spawn((current.terrain(), current.style()));
     commands.insert_resource(current);
-
-    commands.spawn((
-        DirectionalLight {
-            shadow_maps_enabled: true,
-            illuminance: 6000.0,
-            ..default()
-        },
-        CascadeShadowConfigBuilder {
-            maximum_distance: 120.0,
-            ..default()
-        }
-        .build(),
-        StyledSun,
-    ));
+    commands.spawn(common::sun(120.0));
     commands.spawn((
         Cube,
         Mesh3d(meshes.add(Cuboid::from_length(2.5))),
@@ -298,54 +257,37 @@ fn setup(
         Transform::from_xyz(5.0, 0.0, 6.0).with_rotation(Quat::from_rotation_y(0.5)),
     ));
 
-    let view: Vec<f32> = env::var("VIEW")
-        .map(|v| v.split(',').filter_map(|n| n.trim().parse().ok()).collect())
-        .unwrap_or_default();
-    let orbit = match view[..] {
-        [x, y, z, tx, ty, tz] => Orbit::looking(Vec3::new(x, y, z), Vec3::new(tx, ty, tz)),
-        _ => Orbit::looking(Vec3::new(14.0, 12.0, 24.0), Vec3::ZERO),
-    };
-    commands.spawn((
-        Camera3d::default(),
-        Tonemapping::Linear,
-        StyledView::default(),
-        AmbientLight {
-            brightness: 900.0,
-            ..default()
-        },
-        orbit,
-    ));
+    let first = [Vec3::new(14.0, 12.0, 24.0), Vec3::ZERO];
+    if let Some(mut shots) = shots {
+        shots.or_else(|| vec![(String::new(), first)]);
+    }
+    let [eye, target] = common::views().first().map_or(first, |(_, view)| *view);
+    let camera = common::camera(&mut commands, &mut images, Transform::default());
+    commands.entity(camera).insert(Orbit::looking(eye, target));
     if env::var("PREPASS").is_ok() {
         commands.insert_resource(PrepassCheck);
     }
+}
 
-    if env::var("SHOT").is_err() {
-        commands.spawn((
-            Text::new(
-                "Left click: grow grass    Shift + left click: dig a path\n\
-                 Right drag: orbit    Middle drag, arrows: move    Wheel: zoom\n\
-                 1 2 3: meadows    4: poppies    5: battlefield\n\
-                 6: roads    7: mountains    8: islands    9: winter    0: bridges and tunnels\n\
-                 R: new terrain    G: size of the terrain (100 m, 1 km, 3 km)",
-            ),
-            Node {
-                position_type: PositionType::Absolute,
-                top: px(10),
-                left: px(10),
-                ..default()
-            },
-        ));
-        commands.spawn((
-            Fps,
-            Text::default(),
-            Node {
-                position_type: PositionType::Absolute,
-                top: px(10),
-                right: px(10),
-                ..default()
-            },
-        ));
-    }
+fn write_help(mut commands: Commands) {
+    let corner = |left, right| Node {
+        position_type: PositionType::Absolute,
+        top: px(10),
+        left,
+        right,
+        ..default()
+    };
+    commands.spawn((
+        Text::new(
+            "Left click: grow grass    Shift + left click: dig a path\n\
+             Right drag: orbit    Middle drag, arrows: move    Wheel: zoom\n\
+             1 2 3: meadows    4: poppies    5: battlefield\n\
+             6: roads    7: mountains    8: islands    9: winter    0: bridges and tunnels\n\
+             R: new terrain    G: size of the terrain (100 m, 1 km, 3 km)",
+        ),
+        corner(px(10), auto()),
+    ));
+    commands.spawn((Fps, Text::default(), corner(auto(), px(10))));
 }
 
 /// Moves the target of the camera with the arrows, along the ground.
@@ -490,9 +432,6 @@ fn show_fps(diagnostics: Res<DiagnosticsStore>, mut text: Single<&mut Text, With
     }
 }
 
-#[derive(Resource)]
-struct Shot(String);
-
 /// See `PREPASS` above.
 #[derive(Resource)]
 struct PrepassCheck;
@@ -509,34 +448,15 @@ fn add_prepass(mut commands: Commands, cameras: Query<Entity, Added<Camera3d>>) 
     }
 }
 
-fn take_shot(
-    mut commands: Commands,
-    shot: Res<Shot>,
-    mut terrain: Single<&mut TerrainData>,
-    diagnostics: Res<DiagnosticsStore>,
-    mut frames: Local<u32>,
-) {
-    // Only runs once the terrain is built. Leaves time for the pipelines to
-    // compile and for the frame rate to settle.
-    *frames += 1;
-    if *frames == 60 && env::var("PAINT").is_ok() {
+/// See `PAINT` above.
+fn dig(mut terrain: Query<&mut TerrainData, Added<TerrainData>>) {
+    if env::var("PAINT").is_err() {
+        return;
+    }
+    for mut terrain in &mut terrain {
         for i in 0..64 {
             let p = Vec2::from_angle(i as f32 / 64.0 * std::f32::consts::TAU) * 7.0;
             terrain.paint(p, 1.2, -1.0);
         }
-    }
-    if *frames == 400 {
-        let fps = diagnostics
-            .get(&FrameTimeDiagnosticsPlugin::FPS)
-            .and_then(|d| d.smoothed());
-        info!("frame rate without vsync: {:.0}", fps.unwrap_or(0.0));
-        commands
-            .spawn(Screenshot::primary_window())
-            .observe(save_to_disk(shot.0.clone()))
-            .observe(
-                |_: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
-                    exit.write(AppExit::Success);
-                },
-            );
     }
 }

@@ -140,7 +140,8 @@ quel que soit le temps, contre 2,8 ms par beau temps.
 | ![montagnes](images/horizon_mountains.jpg)<br>`Mountains` | ![montagnes enneigées](images/horizon_snowy_mountains.jpg)<br>`SnowyMountains` |
 | ![îles](images/horizon_islands.jpg)<br>`Islands` |  |
 
-**Si le jeu rame**, baissez d'abord `haze_range` : c'est la distance de vue.
+**Si le jeu rame**, baissez d'abord `haze_range` : c'est la distance de vue. Voyez aussi
+[`TerrainQuality`](../README.md#petites-cartes-graphiques), qui ne touche pas à l'ambiance.
 
 **Autour de la carte.** Avec `surroundings`, le bord continue en collines jusqu'à la brume.
 C'est un décor : on n'y roule pas, rien n'y est posé, `height_at` et `raycast` l'ignorent.

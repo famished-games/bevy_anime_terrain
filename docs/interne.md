@@ -41,6 +41,8 @@ Unités : mètres. Le nord est −Z, l'est +X.
 | `ground.rs`, `surroundings.rs` | maillage du sol, et du décor autour de la carte |
 | `plants.rs`, `cull.rs` | plantes : réglages, puis tri et dessin par la carte graphique |
 | `trees.rs`, `pictures.rs` | arbres fabriqués, et leur image 2D de loin |
+| `quality.rs`, `shaders/enlarge.wesl` | qualité : plantes moins nombreuses, image dessinée plus petite puis agrandie |
+| `broad.rs` | la forme générale du relief, que suivent les pierres peintes sur les falaises |
 | `style.rs`, `light.rs`, `material.rs` | ambiance, soleil, paramètres envoyés aux shaders |
 | `art.rs`, `horizon.rs`, `sky.rs` | textures peintes par le code, lointain, ciel |
 | `inspect.rs` | vues de contrôle (F3 dans l'éditeur) |
@@ -52,6 +54,7 @@ Unités : mètres. Le nord est −Z, l'est +X.
 |---|---|
 | `common.wesl` | couleurs, lumière, vent et brume, communs à tous |
 | `ground.wesl`, `road.wesl`, `sky.wesl` | sol, routes, ciel |
+| `strokes.wesl` | coups de pinceau et tons plats, communs au sol et aux routes |
 | `cull.wesl` | place les plantes et garde celles qui se voient |
 | `plant_field.wesl`, `plant.wesl`, `plant_shadow.wesl` | réglages, dessin et ombres des plantes |
 | `rays.wesl` | rayons de soleil |
@@ -68,13 +71,23 @@ des valeurs de `TerrainView` : ils échouent si l'un change sans l'autre. Resten
 * `LayerUniform` dans `material.rs` et sa copie dans `plant_field.wesl` ;
 * `Job` dans `plants.rs` et `cull.wesl` ;
 * `FieldUniform` dans `cull.rs` et `Field` dans `plant_field.wesl` ;
-* `RoadUniform`, `StyledView`, `InspectUniform`, `PortalUniform` et leurs shaders ;
+* `RoadUniform`, `StyledView`, `Enlarged`, `InspectUniform`, `PortalUniform` et leurs shaders ;
 * les tons du feuillage : `leaf_color` dans `common.wesl` et `draw_plant` dans `pictures.rs`,
   sinon un arbre change de couleur en devenant une image. Les plantes de `bevy_garden` se
   servent aussi de `leaf_color`, et `bevy_garden/blender/look.py` les imite dans Blender ;
+* `rise` dans `broad.rs` et `rise_of` dans `ground.wesl` ;
+* la pierre des rochers (`plant.wesl`) et celle des falaises (`ground.wesl`) ;
 * les valeurs de `TerrainView` et leurs couleurs : `inspect.rs` et `inspect.wesl`.
 
-Les shaders sont inclus dans le programme : il faut recompiler après chaque changement.
+**Deux matières pour le sol.** Un shader qui contient `discard` est calculé aussi pour ce qui est caché. Seuls
+les carreaux proches d'un tunnel ont donc celui qui peut s'ouvrir (`MOUTHS` dans `ground.wesl`, `ground_of`
+dans `generate.rs`). Toute modification du style doit toucher les deux.
+
+**Les jupes.** Le bord de chaque carreau descend assez bas pour rejoindre son voisin, même sur une falaise
+(`lowest_beside` dans `ground.rs`) : sinon le ciel se voit entre les deux.
+
+Les shaders sont inclus dans le programme. Pour essayer un changement sans recompiler, lancez un exemple avec
+`SHADERS=src/shaders` (voir plus bas).
 
 Un nouveau réglage enregistré doit avoir une valeur par défaut, pour que les anciennes
 cartes s'ouvrent encore.
@@ -110,7 +123,10 @@ Les tests ne jugent pas une image. Ces variables donnent des captures sans touch
 souris (syntaxe de bash) :
 
 ```sh
-# Une scène de la démo (0 à 8), vue depuis un point, vers un autre.
+# Tous les sols côte à côte, sous dix angles : pour juger une texture.
+SHOT=carriere.png cargo run --release --example quarry
+
+# Une scène de la démo (0 à 9), vue depuis un point, vers un autre.
 SCENE=6 VIEW="250,260,420,0,60,0" SHOT=montagnes.png cargo run --example demo
 
 # Une carte de assets/maps, vue d'un point vers un autre.
@@ -120,8 +136,9 @@ VIEW="-112 5 70 -170 22 -150" SHOT=falaises.png cargo run --release --example ma
 SCRIPT=etapes.txt cargo run -p terrain_editor --features script -- assets assets/maps/example.terrain
 ```
 
-`SIZE` choisit la taille de la carte de la démo, en mètres. Avec `SHOT`, la démo affiche aussi
-le nombre d'images par seconde. Dans un script de l'éditeur, `gpu nom` écrit le temps passé
+`SIDE` choisit la taille de la carte de la démo, en mètres. Les autres variables, communes aux trois exemples, sont
+décrites en haut de `examples/common/mod.rs` : taille de l'image (`SIZE`), soleil, météo, qualité (`QUALITY=low`),
+temps de la carte graphique (`TIMES=1`), shaders relus à chaque enregistrement (`WATCH=1`). Dans un script de l'éditeur, `gpu nom` écrit le temps passé
 par la carte graphique à chaque étape.
 
 Les images de cette documentation viennent de là.

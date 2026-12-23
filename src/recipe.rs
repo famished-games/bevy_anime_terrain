@@ -337,12 +337,6 @@ pub struct SurfaceRules {
     pub beach: f32,
 }
 
-impl SurfaceRules {
-    pub(crate) fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 pub enum HeightSource {
     Flat,

@@ -148,7 +148,7 @@ pub struct ScatterLayer {
     pub habitat: Habitat,
     pub shading: Shading,
     /// Whether its shadow falls on the ground and on the other plants. By default, only
-    /// trees have one.
+    /// trees and boulders have one.
     pub shadows: Option<bool>,
     /// Plants per square metre.
     pub density: f32,
@@ -182,9 +182,12 @@ impl Default for ScatterLayer {
 
 impl ScatterLayer {
     pub fn casts_shadows(&self) -> bool {
-        use PlantMesh::{DeadTree, Design, Pine, SnowyPine, Tree};
-        let tree = matches!(self.mesh, Design(_) | Tree | Pine | SnowyPine | DeadTree);
-        self.shadows.unwrap_or(tree)
+        use PlantMesh::{DeadTree, Design, Pine, Rock, SnowyPine, Tree};
+        let large = matches!(
+            self.mesh,
+            Design(_) | Tree | Pine | SnowyPine | DeadTree | Rock
+        );
+        self.shadows.unwrap_or(large)
     }
 
     pub fn grass() -> Self {
@@ -388,9 +391,10 @@ impl ScatterLayer {
             patch_size: 20.0,
             size_variation: 0.7,
             tints: [
-                Color::srgb_u8(0xA8, 0xA0, 0x96),
-                Color::srgb_u8(0x98, 0x94, 0x90),
-                Color::srgb_u8(0xB8, 0xAE, 0xA0),
+                // The stone of the cliffs of the default style.
+                Color::srgb_u8(0xA3, 0x9C, 0x93),
+                Color::srgb_u8(0xB1, 0xA9, 0x9D),
+                Color::srgb_u8(0xBE, 0xB5, 0xA6),
             ],
             ..Self::objects()
         }

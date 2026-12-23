@@ -47,6 +47,7 @@ cargo run --example map -- falaises     # des falaises de craie, la mer, des mou
 |---|---|
 | [Éditeur de cartes](docs/editeur.md) | outils, raccourcis, vos modèles, partir d'un lieu réel |
 | [Ambiance](docs/ambiance.md) | lumière, nuit, météo, vent, ciel, couleurs : chaque réglage |
+| [Style du terrain](docs/style.md) | comment la roche, le sol et les routes sont peints |
 | [Fonctionnement interne](docs/interne.md) | pour modifier le plugin, tester, faire des captures |
 | `cargo doc --open` | toute l'API Rust |
 
@@ -140,6 +141,8 @@ Coups de pinceau, roche, feuilles et nuages sont peints par le code au démarrag
 fichier image à livrer. Vue de loin, la même peinture est agrandie, pour que les coups de
 pinceau gardent à peu près leur taille à l'écran. Pour mettre les vôtres, remplacez les images de la ressource
 `TerrainArt` (`paint`, `rock`, `leaves`, `clouds`, `horizons`) ; `src/art.rs` décrit leurs canaux.
+`paint` sert aussi aux routes, et `rock` aux rochers : les canaux de `rock` ont changé, une image faite
+pour une version précédente est à refaire. Les règles suivies sont dans [Style du terrain](docs/style.md).
 
 ## Utilisation
 
@@ -292,6 +295,7 @@ affiché) et le sol lointain est simplifié. À chaque image, un compute shader 
 plantes proches de la caméra et ne garde que celles qu'elle peut voir : ni hors de
 l'écran, ni derrière une colline. Le coût par image dépend donc de la distance de vue, pas de la carte.
 
+* `TerrainQuality` : pour les petites cartes graphiques, voir juste après.
 * `AnimeTerrainStyle::haze_range` : distance de vue. C'est le premier réglage à
   baisser si le jeu rame, et à augmenter pour voir plus loin.
 * `ScatterLayer::max_distance`, `full_density_distance`, `min_density` : portée et
@@ -305,6 +309,27 @@ l'écran, ni derrière une colline. Le coût par image dépend donc de la distan
   bordures d'une prairie, 4 km pour son relief), tout s'élargit au lieu d'échouer.
   Pour aller plus loin, posez plusieurs `AnimeTerrain` côte à côte, avec
   `HeightSource::Function` pour que les hauteurs se raccordent.
+
+## Petites cartes graphiques
+
+`TerrainQuality` est une ressource, à mettre dans les options du jeu. Elle change à tout moment, sans rien reconstruire :
+
+```rust
+app.insert_resource(TerrainQuality::LOW); // ou MEDIUM, ou HIGH (par défaut)
+```
+
+| | `LOW` | `MEDIUM` | `HIGH` |
+|---|---|---|---|
+| `resolution` : taille du dessin, agrandi ensuite en gardant les bords nets | 70 % | 85 % | 100 % |
+| `plants` : distance où les plantes restent nombreuses et détaillées | 50 % | 75 % | 100 % |
+| `plant_distance` : distance où elles disparaissent | 70 % | 100 % | 100 % |
+| `glow` : halos et rayons | non | oui | oui |
+| Temps par image, vue large de l'exemple `quarry` | 5,5 ms | 7,8 ms | 9,0 ms |
+
+Mesuré en 1600×900 sur la puce Intel d'un Core Ultra 9 185H. Avec `LOW`, mettez aussi `Msaa::Sample2` sur la
+caméra : 4,7 ms. `resolution` et `glow` ne concernent que les caméras avec `StyledView`, et l'interface garde sa taille.
+
+Gardez `resolution: 1.0` avec la profondeur de champ, le flou de mouvement ou l'anti-crénelage temporel (TAA) de Bevy.
 
 ## Du tutoriel au plugin
 

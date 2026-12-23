@@ -2,7 +2,7 @@
 
 import bevy_pbr::render::mesh_view_bindings::{globals, view};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
-import package::shaders::common::{Light, apply_haze, clouded, cloud_shadow, gust_sheen, snowed, squall, dapple, decode_normal, far_blur, grass_color, grazing_light, leaf_color, shaded, sun, through_leaf, value_noise};
+import package::shaders::common::{above, Light, apply_haze, clouded, cloud_shadow, gust_sheen, snowed, squall, dapple, decode_normal, far_blur, grass_color, grazing_light, leaf_color, shaded, stone_color, sun, through_leaf, value_noise};
 import package::shaders::plant_field::{Field, Plant, CARD, MASKS, OWN, SMOOTH_LEAF, TREE, card_side, card_uv, placed, swayed};
 import package::shaders::inspect::{GRASS, LEAVES, PICTURES, SOLID, inspected};
 @if(TRIANGLES)
@@ -19,14 +19,17 @@ enable primitive_index;
 // See pictures.rs: views of the plant, each one above its normals.
 @group(2) @binding(3) var pictures: texture_2d<f32>;
 @group(2) @binding(4) var pictures_sampler: sampler;
-// See art.rs.
-@group(2) @binding(5) var leaves: texture_2d<f32>;
-@group(2) @binding(6) var leaves_sampler: sampler;
+// See art.rs: leaves, or stones for a boulder.
+@group(2) @binding(5) var painting: texture_2d<f32>;
+@group(2) @binding(6) var painting_sampler: sampler;
 
 // Same as in pictures.rs.
 const AROUND: f32 = 8.0;
 const RINGS: vec3<f32> = vec3<f32>(0.09, 0.7, 1.4);
 const MARGIN: f32 = 1.1;
+
+// Size of the painting of the stones on a boulder, in metres.
+const STONES: f32 = 6.0;
 
 // Besides those of plant_field.wesl: the plant is a picture.
 const PICTURE: u32 = 1000u;
@@ -224,7 +227,7 @@ fn cutout(in: Varyings) -> vec4<f32> {
         look = textureSampleGrad(pictures, pictures_sampler, in.picture + vec2<f32>(0.0, 1.0 / 6.0), x, y);
         cover = seen.a;
     } else if (in.kind == CARD) {
-        seen = textureSampleGrad(leaves, leaves_sampler, in.picture, x, y);
+        seen = textureSampleGrad(painting, painting_sampler, in.picture, x, y);
         cover = seen.g;
     }
     // An edge one pixel wide, for the antialiasing.
@@ -281,6 +284,22 @@ fn seen_as(in: Varyings, shown: vec3<f32>, normal: vec3<f32>, light: Light) -> v
     return inspected(field.style.horizon.w, shown, normal, light, select(in.facing.x, 2.0, in.kind == PICTURE), part);
 }
 
+// The stones of the cliffs on the faces of a boulder, each seen from the front: how much they
+// lean, then what they hide from the sky. As `stones_on` in ground.wesl.
+fn painted_stone(in: Varyings, normal: vec3<f32>, away: f32) -> vec4<f32> {
+    let left = smoothstep(60.0, 25.0, away) * f32(field.layer.misc.w > 1.5);
+    if (left <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let right = normalize(vec3<f32>(normal.z, 0.0, -normal.x) + vec3<f32>(1e-4, 0.0, 0.0));
+    let up = cross(normal, right);
+    let side = mat2x3<f32>(right, up);
+    let at = (in.world_position - in.root.xyz) * side / STONES + in.traits.x * vec2<f32>(7.31, 3.17);
+    let s = textureSampleGrad(painting, painting_sampler, at, dpdx(in.world_position) * side / STONES, dpdy(in.world_position) * side / STONES);
+    // Its hollows are near the ground.
+    return vec4<f32>(side * (s.rg - 0.5) * 4.0 * 0.6 * left, s.a * left * smoothstep(0.5, 0.2, in.blade.x));
+}
+
 fn shade(in: Varyings, own: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
     let style = field.style;
     let layer = field.layer;
@@ -324,9 +343,7 @@ fn shade(in: Varyings, own: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
         let soft = max(style.cel.z, 0.001);
         let v = light.value + (random - 0.5) * style.cel.w;
         lit *= mix(1.0, smoothstep(style.cel.x - soft, style.cel.x + soft, v), layer.misc.z);
-        // Solid objects: one tone per face.
         let facet = dot(normal, light.direction);
-        lit *= mix(1.0, smoothstep(0.05, 0.25, facet), layer.misc.w);
         // Petals catch the light one by one.
         let sheen = mix(0.74, 1.06, smoothstep(0.35, 0.6, facet));
         petal *= mix(1.0, sheen, layer.misc.z);
@@ -336,6 +353,17 @@ fn shade(in: Varyings, own: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
             color += through_leaf(style, light, petal, in.world_position) * lit * 0.6;
         }
         color *= 1.0 - in.traits.z * style.wind_detail.z * layer.misc.z;
+        if (layer.misc.w > 0.5) {
+            // Solid objects: one tone per face, as the stones of the cliffs. Pale on top, and
+            // darker where they stand.
+            let rock = painted_stone(in, normal, away);
+            let face = normalize(normal + rock.xyz);
+            let height = in.blade.x;
+            let stone = own * mix(vec3<f32>(0.84, 0.83, 0.88), vec3<f32>(1.0), above(0.14, height, fwidth(height)));
+            color = stone_color(style, light, stone, own * vec3<f32>(0.28, 0.33, 0.55),
+                dot(face, light.direction) + max(face.y - 0.4, 0.0) * 0.25, vec2<f32>(0.34, 0.6), facet, face.y - 0.1 - rock.w,
+                above(-0.5, -rock.w, fwidth(rock.w)) * smoothstep(0.25, 0.75, light.shadow) * clouded(style));
+        }
     }
     // Blades of grass are lit as the ground below.
     let own_normal = select(normalize(in.normal), normal, in.blade.y > 0.25);
@@ -409,7 +437,7 @@ fn see_through(in: PrepassVaryings) -> bool {
     if (in.kind == PICTURE) {
         cover = textureSampleGrad(pictures, pictures_sampler, in.picture, x, y).a;
     } else if (in.kind == CARD) {
-        cover = textureSampleGrad(leaves, leaves_sampler, in.picture, x, y).g;
+        cover = textureSampleGrad(painting, painting_sampler, in.picture, x, y).g;
     }
     // Same edge as in `cutout`.
     let opacity = clamp((cover - 0.45) / max(fwidth(cover), 0.02) + 0.5, 0.0, 1.0);

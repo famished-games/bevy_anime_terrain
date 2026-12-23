@@ -25,7 +25,7 @@ fn tile_side(cells: UVec2) -> u32 {
 }
 
 /// Largest quads, in cells.
-const COARSEST: u32 = 32;
+pub(crate) const COARSEST: u32 = 32;
 const ROAD_COARSEST: u32 = 4;
 /// Time spent per frame on tiles that changed level.
 const BUDGET: Duration = Duration::from_millis(2);
@@ -78,6 +78,11 @@ impl GroundTile {
         self.cells.min.cmplt(vertices.max).all() && self.cells.max.cmpge(vertices.min).all()
     }
 
+    /// Whether some of it is within `reach` metres of a point.
+    pub(crate) fn is_near(&self, p: Vec2, reach: f32) -> bool {
+        p.distance(p.clamp(self.low.xz(), self.high.xz())) <= reach
+    }
+
     /// Takes a change of the ground into account.
     pub(crate) fn measure(&mut self, data: &TerrainData) {
         let heights = data.height_range(self.cells);
@@ -93,6 +98,27 @@ impl GroundTile {
         let road = data.roads.as_ref().is_some_and(|roads| roads.touches(a, b));
         self.coarsest = if road { ROAD_COARSEST } else { COARSEST };
         self.stale = true;
+    }
+
+    /// The lowest a neighbour, up to four times as coarse, may be next to a vertex of the
+    /// border. Nothing is lower than the border of the terrain itself, which shows.
+    fn lowest_beside(&self, data: &TerrainData, x: u32, z: u32, step: u32) -> f32 {
+        let URect { min, max } = self.cells;
+        let around = |v: u32, low: u32, high: u32| {
+            v.saturating_sub(step * 4).max(low)..=(v + step * 4).min(high)
+        };
+        let shared =
+            |v: u32, low: u32, high: u32, end: u32| v == low && low > 0 || v == high && high < end;
+        let mut lowest = data.vertex_height(x, z);
+        if shared(z, min.y, max.y, data.cells.y) {
+            let beside = around(x, min.x, max.x).map(|x| data.vertex_height(x, z));
+            lowest = beside.fold(lowest, f32::min);
+        }
+        if shared(x, min.x, max.x, data.cells.x) {
+            let beside = around(z, min.y, max.y).map(|z| data.vertex_height(x, z));
+            lowest = beside.fold(lowest, f32::min);
+        }
+        lowest
     }
 
     pub(crate) fn coarse_mesh(&self, data: &TerrainData) -> Mesh {
@@ -166,7 +192,8 @@ impl GroundTile {
                 vertex(*x, *z, 0.0);
             }
         }
-        // A skirt hides the cracks between tiles of different levels.
+        // A skirt hides the cracks between tiles of different levels, down to the lowest that
+        // the next one may be there: far below on a cliff.
         let border: Vec<u32> = (0..columns)
             .chain((1..rows).map(|z| z * columns + columns - 1))
             .chain((0..columns - 1).rev().map(|x| (rows - 1) * columns + x))
@@ -175,7 +202,12 @@ impl GroundTile {
         let cell = data.size() / data.cells.as_vec2();
         let drop = cell.max_element() * step as f32;
         for i in &border {
-            vertex(xs[(i % columns) as usize], zs[(i / columns) as usize], drop);
+            let (x, z) = (xs[(i % columns) as usize], zs[(i / columns) as usize]);
+            vertex(
+                x,
+                z,
+                drop + data.vertex_height(x, z) - self.lowest_beside(data, x, z, step),
+            );
         }
 
         let mut indices = vec![];
@@ -365,6 +397,32 @@ mod tests {
         assert_eq!(at(4, 10), (h(4, 8) + h(4, 12)) / 2.0);
         // In a quad, on its diagonal from (8, 4) to (4, 8).
         assert_eq!(at(6, 6), (h(8, 4) + h(4, 8)) / 2.0);
+    }
+
+    #[test]
+    fn skirts_reach_the_next_tile_on_a_cliff() {
+        let mut data = crate::data::tests::flat(UVec2::new(128, 64));
+        // A cliff of 40 metres, across the border of the two tiles.
+        for (i, h) in data.heights.values.iter_mut().enumerate() {
+            *h = if (i / 129) < 30 { 40.0 } else { 0.0 };
+        }
+        let tile = &GroundTile::all(&data)[0];
+        let mesh = tile.mesh(&data, 4);
+        let Some(VertexAttributeValues::Float32x3(positions)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("no positions")
+        };
+        let lowest = |x: u32, z: u32| {
+            let p = data.vertex_position(UVec2::new(x, z));
+            let there = positions.iter().filter(|q| q[0] == p.x && q[2] == p.y);
+            there.map(|q| q[1]).fold(f32::INFINITY, f32::min)
+        };
+        // On top of the cliff, next to its edge, down to its foot; elsewhere, just below.
+        assert!(lowest(64, 28) <= 0.0);
+        assert!(lowest(64, 4) > 30.0);
+        // Not on the border of the terrain, where it would show.
+        assert!(lowest(0, 28) > 30.0);
     }
 
     #[test]

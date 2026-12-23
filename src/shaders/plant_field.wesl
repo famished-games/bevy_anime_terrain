@@ -8,7 +8,8 @@ struct Layer {
     center: vec4<f32>,
     // height, width, full-density distance, minimum density
     shape: vec4<f32>,
-    // plants per chunk, wind response, relief shading, faceted shading
+    // plants per chunk, wind response, relief shading, faceted shading: 2 for the boulders,
+    // painted as the cliffs
     misc: vec4<f32>,
     // grows on grass, grows on bare ground, radius and height of the mesh
     habitat: vec4<f32>,

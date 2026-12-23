@@ -6,7 +6,11 @@ use bevy::prelude::*;
 
 use crate::data::smoothstep;
 
-use super::{Node, map::Near, *};
+use super::{
+    Node,
+    map::{Near, REACH},
+    *,
+};
 
 /// Outer edge of the asphalt of a place.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -104,6 +108,24 @@ impl Place {
         })
     }
 
+    /// All of its ground, sidewalks included.
+    pub(super) fn bounds(&self) -> Rect {
+        let around = |(p, side): &(Vec2, Side)| {
+            Rect::from_center_half_size(*p, Vec2::splat(side.width.max(0.0)))
+        };
+        let areas = self.polygon.iter().map(around);
+        areas
+            .reduce(|a, b| a.union(b))
+            .unwrap_or(Rect::from_center_half_size(self.center, Vec2::ZERO))
+    }
+
+    /// Where it may shape the ground.
+    pub(super) fn around(&self) -> Rect {
+        // An absurd recipe may ask for less than nothing.
+        let reach = (self.reach + 4.0 + REACH).max(0.0);
+        Rect::from_center_half_size(self.center, Vec2::splat(reach))
+    }
+
     pub(super) fn near(&self, p: Vec2) -> Near {
         let from_center = p.distance(self.center);
         let mut near = Near {
@@ -118,6 +140,7 @@ impl Place {
             slope: Vec2::ZERO,
             island: false,
             structure: None,
+            room: 0.0,
         };
         if self.hole > 0.0 && from_center < self.hole + 3.0 {
             near.asphalt = self.hole - from_center;

@@ -11,6 +11,10 @@ use super::{map::bore, *};
 pub(crate) const MOUTH: f32 = 2.0;
 /// How far onto a bridge the ground is still filled, under its first support.
 pub(crate) const ABUTMENT: f32 = 1.0;
+/// Thickness of a bridge under its asphalt.
+pub(crate) const DECK: f32 = 1.1;
+/// What a bridge needs under its asphalt: its deck, then the grass.
+pub(crate) const ROOM: f32 = DECK + 0.5;
 /// Height of the deck under a bridge over water, above the water.
 const OVER_WATER: f32 = 2.5;
 /// A bridge over water starts this far before it, on dry land.
@@ -170,6 +174,26 @@ pub(super) fn bridge_water(knots: &mut [Knot], spans: &mut Vec<Span>, level: f32
         spans.push(span);
     }
     spans.sort_by_key(|span| span.from);
+}
+
+/// Moves the ends of the bridges in, to where there is room under their deck: the road gets
+/// there on the ground, which would come through it otherwise. One with no room at all stays
+/// as it was drawn, and those over water go from bank to bank.
+pub(super) fn raised(knots: &[Knot], spans: &mut [Span], water: Option<f32>) {
+    let low = |k: usize| knots[k].height - knots[k].floor < ROOM;
+    let dry = |k: usize| water.is_none_or(|level| knots[k].floor >= level);
+    for span in spans.iter_mut().filter(|s| s.kind == Structure::Bridge) {
+        let (mut from, mut to) = (span.from, span.to);
+        while from < to && low(from) && dry(from + 1) {
+            from += 1;
+        }
+        while to > from && low(to) && dry(to - 1) {
+            to -= 1;
+        }
+        if from < to {
+            (span.from, span.to) = (from, to);
+        }
+    }
 }
 
 /// Moves the mouths of the tunnels in, to where the mountain covers their vault: the

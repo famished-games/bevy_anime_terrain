@@ -18,17 +18,19 @@ use bevy::{
 
 use crate::{
     AnimeTerrain, AnimeTerrainStyle, GrassSource, HeightSource, PlantMesh, ScatterLayer,
-    TerrainArt, TerrainData,
+    TerrainArt, TerrainData, broad,
     edits::EditGrid,
     ground::{GroundTile, water_mesh},
     inspect::TerrainView,
     material::{GroundMaterial, LayerUniform, PortalUniform, StyleUniform},
     pictures,
-    plants::{self, LEVELS, LayerData, LayerMeshes, PlantGrid, PlantLayer, PlantLibrary, Shapes},
+    plants::{
+        Distances, LEVELS, LayerData, LayerMeshes, PlantGrid, PlantLayer, PlantLibrary, Shapes,
+    },
     road_mesh::{RoadMaterial, RoadPart, RoadUniform, road_parts},
     roads::RoadMap,
     site::{LayerCover, Site, Window, far_cover, in_parallel, layer_seed},
-    sky::{self, SkyMaterial},
+    sky::{self, Sky, SkyMaterial},
     surroundings::{self, Surroundings},
     upload::{MapUpdate, MapUpdates},
     weather::{self, Fall, FallMaterial},
@@ -53,10 +55,12 @@ pub(crate) struct TerrainAssets {
     built: AnimeTerrain,
     map: Handle<Image>,
     surfaces: Handle<Image>,
+    broad: Handle<Image>,
     heights: Handle<Image>,
     ground: Handle<GroundMaterial>,
+    /// The same, open where the tunnels are.
+    mouths: Handle<GroundMaterial>,
     sky: Handle<SkyMaterial>,
-    leaves: Handle<Image>,
     road_materials: Vec<(RoadUniform, Handle<RoadMaterial>)>,
     road_parts: Vec<Entity>,
     plants: Vec<Entity>,
@@ -205,10 +209,26 @@ struct Complete {
     data: TerrainData,
     map: Image,
     surfaces: Image,
+    broad: Image,
     heights: Image,
     tiles: Vec<(GroundTile, Mesh)>,
     surroundings: Option<Mesh>,
     grid: PlantGrid,
+}
+
+impl TerrainAssets {
+    /// What may have a hole is drawn even where it is hidden: only the tiles which need one.
+    fn ground_of(
+        &self,
+        tile: &GroundTile,
+        roads: Option<&RoadMap>,
+    ) -> MeshMaterial3d<GroundMaterial> {
+        let portals = roads.into_iter().flat_map(|roads| &roads.portals);
+        let open = portals
+            .map(PortalUniform::reach)
+            .any(|(center, reach)| tile.is_near(center, reach));
+        MeshMaterial3d(if open { &self.mouths } else { &self.ground }.clone())
+    }
 }
 
 pub(crate) fn mark_changed(mut commands: Commands, changed: Query<Entity, Changed<AnimeTerrain>>) {
@@ -323,7 +343,7 @@ pub(crate) fn finish_builds(
     mut commands: Commands,
     mut building: InProgress,
     generated: Query<(), With<Generated>>,
-    mut tiles: Query<&mut GroundTile>,
+    mut tiles: Query<(&mut GroundTile, &mut MeshMaterial3d<GroundMaterial>)>,
     mut around: Query<&mut Surroundings>,
     time: Res<Time>,
     mut layers: Query<&mut PlantLayer>,
@@ -356,6 +376,7 @@ pub(crate) fn finish_builds(
             data,
             map,
             surfaces,
+            broad,
             heights,
             tiles,
             surroundings,
@@ -367,29 +388,51 @@ pub(crate) fn finish_builds(
                     commands.entity(*child).despawn();
                 }
             }
-            let (map, surfaces) = (images.add(map), images.add(surfaces));
-            let ground = ground_materials.add(GroundMaterial {
+            let [map, surfaces, broad] = [map, surfaces, broad].map(|image| images.add(image));
+            let whole = GroundMaterial {
                 style: StyleUniform::new(style, &data, *view),
                 map: map.clone(),
                 surfaces: surfaces.clone(),
                 paint: art.paint.clone(),
                 rock: art.rock.clone(),
+                portals: default(),
+                broad: broad.clone(),
+            };
+            let mouths = ground_materials.add(GroundMaterial {
                 portals: PortalUniform::new(data.roads.as_deref()),
+                ..whole.clone()
             });
+            let ground = ground_materials.add(whole);
             let sky = sky_materials.add(SkyMaterial {
                 style: StyleUniform::new(style, &data, *view),
                 clouds: art.clouds.clone(),
                 paint: art.paint.clone(),
                 horizon: art.horizons[style.horizon.index().unwrap_or(0)].clone(),
             });
+            let assets = TerrainAssets {
+                built: terrain.clone(),
+                map,
+                surfaces,
+                broad,
+                heights: images.add(heights),
+                ground: ground.clone(),
+                mouths,
+                sky: sky.clone(),
+                road_materials: Vec::new(),
+                road_parts: Vec::new(),
+                plants: Vec::new(),
+                grid: Arc::new(grid),
+                covers: Vec::new(),
+                pictures: Vec::new(),
+            };
             commands.entity(entity).with_children(|parent| {
                 for (tile, mesh) in tiles {
                     let mut tile = parent.spawn((
                         Generated,
+                        assets.ground_of(&tile, data.roads.as_deref()),
                         tile,
                         Mesh3d(meshes.add(mesh)),
                         crate::ground::unmorphed(),
-                        MeshMaterial3d(ground.clone()),
                     ));
                     if !terrain.ground_casts_shadows {
                         tile.insert(NotShadowCaster);
@@ -397,8 +440,10 @@ pub(crate) fn finish_builds(
                 }
                 parent.spawn((
                     Generated,
+                    Sky,
                     Mesh3d(meshes.add(sky::mesh())),
-                    MeshMaterial3d(sky.clone()),
+                    MeshMaterial3d(sky),
+                    sky::visibility(style),
                     NoFrustumCulling,
                     NotShadowCaster,
                 ));
@@ -437,21 +482,6 @@ pub(crate) fn finish_builds(
                     ));
                 }
             });
-            let assets = TerrainAssets {
-                built: terrain.clone(),
-                map,
-                surfaces,
-                heights: images.add(heights),
-                ground,
-                sky,
-                leaves: art.leaves.clone(),
-                road_materials: Vec::new(),
-                road_parts: Vec::new(),
-                plants: Vec::new(),
-                grid: Arc::new(grid),
-                covers: Vec::new(),
-                pictures: Vec::new(),
-            };
             fresh = Some((data, assets));
         } else if let (Some(data), Some(assets)) = (&mut data, &mut assets) {
             if let Some((map, _)) = &roads {
@@ -471,11 +501,11 @@ pub(crate) fn finish_builds(
                 touched.extend(children.into_iter().flatten().filter(|child| {
                     tiles
                         .get(**child)
-                        .is_ok_and(|tile| tile.touches(patch.window.vertices))
+                        .is_ok_and(|(tile, _)| tile.touches(patch.window.vertices))
                 }));
             }
             for tile in &touched {
-                if let Ok(mut tile) = tiles.get_mut(*tile) {
+                if let Ok((mut tile, _)) = tiles.get_mut(*tile) {
                     tile.measure(data);
                 }
             }
@@ -494,9 +524,11 @@ pub(crate) fn finish_builds(
                 ..
             } in patches
             {
+                let around = broad::around(data, window.vertices);
                 for (image, rect, pixels) in [
                     (&assets.map, window.texels, map),
                     (&assets.surfaces, window.texels, surfaces),
+                    (&assets.broad, around, broad::bake(data, around)),
                     (&assets.heights, window.vertices, heights),
                 ] {
                     updates.0.push(MapUpdate {
@@ -517,8 +549,14 @@ pub(crate) fn finish_builds(
         };
         let uniform = StyleUniform::new(style, data, *view);
         if let Some((_, parts)) = roads {
-            if let Some(mut material) = ground_materials.get_mut(&assets.ground) {
-                material.portals = PortalUniform::new(data.roads.as_deref());
+            let roads = data.roads.as_deref();
+            if let Some(mut material) = ground_materials.get_mut(&assets.mouths) {
+                material.portals = PortalUniform::new(roads);
+            }
+            for child in children.into_iter().flatten() {
+                if let Ok((tile, mut material)) = tiles.get_mut(*child) {
+                    material.set_if_neq(assets.ground_of(&tile, roads));
+                }
             }
             for part in assets.road_parts.drain(..) {
                 commands.entity(part).despawn();
@@ -535,6 +573,7 @@ pub(crate) fn finish_builds(
                     let material = RoadMaterial {
                         style: uniform.clone(),
                         road: road.clone(),
+                        paint: art.paint.clone(),
                     };
                     let material = road_materials.add(material);
                     kinds.push((road, material.clone()));
@@ -553,8 +592,10 @@ pub(crate) fn finish_builds(
             }
         }
         if let Some((shapes, covers)) = new_layers {
-            if let Some(mut material) = ground_materials.get_mut(&assets.ground) {
-                material.style = uniform.clone();
+            for ground in [&assets.ground, &assets.mouths] {
+                if let Some(mut material) = ground_materials.get_mut(ground) {
+                    material.style = uniform.clone();
+                }
             }
             for plants in assets.plants.drain(..) {
                 commands.entity(plants).despawn();
@@ -588,7 +629,7 @@ pub(crate) fn finish_builds(
                 .pictures
                 .retain(|(mesh, _)| terrain.layers.iter().any(|l| l.mesh == *mesh));
             for (index, shapes) in shapes.into_iter().enumerate() {
-                let layer = plant_layer(entity, &terrain, index, shapes, data, assets);
+                let layer = plant_layer(entity, &terrain, index, shapes, data, assets, &art);
                 if let Some(layer) = layer {
                     let layer = PlantLayer {
                         style: uniform.clone(),
@@ -614,6 +655,7 @@ fn plant_layer(
     shapes: Shapes,
     data: &TerrainData,
     assets: &TerrainAssets,
+    art: &TerrainArt,
 ) -> Option<PlantLayer> {
     let layer = &terrain.layers[index];
     let mut usable = [const { None }; LEVELS];
@@ -631,15 +673,21 @@ fn plant_layer(
     let up = near.height * layer.height * (1.0 + layer.size_variation) * 1.25;
     let side = near.radius * layer.width * (1.0 + layer.size_variation) * 2.5 + up * 1.5;
     let seed = layer_seed(terrain, index);
+    let distances = Distances::new(layer);
     Some(PlantLayer {
         style: default(),
         haze_end: 0.0,
+        distances,
         uniform: LayerUniform::new(layer, count, grid.count, data.cells, seed, near),
         map: assets.map.clone(),
         surfaces: assets.surfaces.clone(),
         heights: assets.heights.clone(),
         cover: cover.image.clone(),
-        leaves: assets.leaves.clone(),
+        painting: if layer.mesh == PlantMesh::Rock {
+            art.rock.clone()
+        } else {
+            art.leaves.clone()
+        },
         picture: assets
             .pictures
             .iter()
@@ -651,11 +699,8 @@ fn plant_layer(
             size: data.size,
             count,
             meshes: LayerMeshes::new(usable.each_ref().map(Option::as_ref)),
-            starts: plants::starts(layer),
+            distances,
             margin: Vec2::new(side, up),
-            max_distance: layer.max_distance,
-            full_density_distance: layer.full_density_distance.max(0.01),
-            min_density: layer.min_density.clamp(0.01, 1.0),
         }),
     })
 }
@@ -702,7 +747,7 @@ pub(crate) fn apply_painting(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn apply_style(
     terrains: Query<(
         Ref<AnimeTerrainStyle>,
@@ -715,6 +760,7 @@ pub(crate) fn apply_style(
         (&mut Visibility, &Fall, &MeshMaterial3d<FallMaterial>),
         Without<Surroundings>,
     >,
+    mut skies: Query<&mut Visibility, (With<Sky>, Without<Surroundings>, Without<Fall>)>,
     mut fall_materials: ResMut<Assets<FallMaterial>>,
     view: Res<TerrainView>,
     mut ground_materials: ResMut<Assets<GroundMaterial>>,
@@ -731,6 +777,9 @@ pub(crate) fn apply_style(
             if let Ok(mut visibility) = around.get_mut(*child) {
                 *visibility = surroundings::visibility(&style);
             }
+            if let Ok(mut visibility) = skies.get_mut(*child) {
+                *visibility = sky::visibility(&style);
+            }
         }
         let uniform = StyleUniform::new(&style, data, *view);
         for child in children {
@@ -742,8 +791,10 @@ pub(crate) fn apply_style(
                 }
             }
         }
-        if let Some(mut material) = ground_materials.get_mut(&assets.ground) {
-            material.style = uniform.clone();
+        for ground in [&assets.ground, &assets.mouths] {
+            if let Some(mut material) = ground_materials.get_mut(ground) {
+                material.style = uniform.clone();
+            }
         }
         if let Some(mut material) = sky_materials.get_mut(&assets.sky) {
             material.style = uniform.clone();
@@ -917,6 +968,17 @@ fn complete(site: &Site, terrain: &AnimeTerrain) -> Complete {
     Complete {
         map: texture(data.resolution, map, TextureFormat::Rgba8Unorm),
         surfaces: texture(data.resolution, surfaces, TextureFormat::Rgba8Unorm),
+        broad: texture(
+            broad::size(&data),
+            broad::bake(
+                &data,
+                URect {
+                    min: UVec2::ZERO,
+                    max: broad::size(&data),
+                },
+            ),
+            TextureFormat::Rgba8Unorm,
+        ),
         heights: texture(data.cells + 1, heights, TextureFormat::R32Float),
         tiles,
         // Nothing goes on beyond a sea.

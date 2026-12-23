@@ -5,9 +5,22 @@ use bevy::{
     render::render_resource::AsBindGroup, shader::ShaderRef,
 };
 
-use crate::material::StyleUniform;
+use crate::{AnimeTerrainStyle, material::StyleUniform};
 
 const SKY_SHADER: &str = "embedded://bevy_anime_terrain/shaders/sky.wesl";
+
+/// On the sky of a terrain.
+#[derive(Component)]
+pub(crate) struct Sky;
+
+/// A transparent sky is none at all.
+pub(crate) fn visibility(style: &AnimeTerrainStyle) -> Visibility {
+    if style.sky.alpha() >= 0.5 {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    }
+}
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Debug)]
 pub(crate) struct SkyMaterial {

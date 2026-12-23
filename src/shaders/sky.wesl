@@ -76,9 +76,6 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     let wisps = textureSample(paint, paint_sampler, ceiling * vec2<f32>(0.11, 0.16) + drift * 3.0);
     let veil = textureSample(paint, paint_sampler, ceiling * 0.05 + drift * 2.0);
 
-    if (style.haze.a < 0.5) {
-        discard;
-    }
     if (view.clip_from_view[3].w == 1.0) {
         return vec4<f32>(haze, 1.0);
     }

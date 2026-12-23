@@ -77,6 +77,10 @@ pub struct RoadMaterial {
     pub(crate) style: StyleUniform,
     #[uniform(1)]
     pub(crate) road: RoadUniform,
+    /// See [`TerrainArt`](crate::TerrainArt).
+    #[texture(2)]
+    #[sampler(3)]
+    pub(crate) paint: Handle<Image>,
 }
 
 impl From<&RoadMaterial> for TriangleKey {
@@ -126,6 +130,10 @@ pub(crate) enum Matter {
     Curb = 3,
     Gravel = 4,
     Paint = 5,
+    /// The front wall of a tunnel. UV: metres from its middle and above the road. The data
+    /// are those of the opening: half its width, the height of its walls and the rise of its
+    /// vault.
+    Masonry = 6,
 }
 
 #[derive(Clone, Copy)]
@@ -179,14 +187,26 @@ impl Builder {
 
     /// A flat convex shape of a single colour.
     pub(crate) fn fan(&mut self, points: &[Vec3], normal: Vec3, color: Vec3) {
+        let data = color.extend(Matter::Paint as u32 as f32);
+        self.flat(points, normal, data, |_| Vec2::ZERO);
+    }
+
+    /// A flat convex shape.
+    pub(crate) fn flat(
+        &mut self,
+        points: &[Vec3],
+        normal: Vec3,
+        data: Vec4,
+        uv: impl Fn(Vec3) -> Vec2,
+    ) {
         let first = self.positions.len() as u32;
         for p in points {
             self.add(Vertex {
                 p: *p,
                 normal,
-                uv: Vec2::ZERO,
+                uv: uv(*p),
                 to_end: 0.0,
-                data: color.extend(Matter::Paint as u32 as f32),
+                data,
             });
         }
         for i in 2..points.len() as u32 {

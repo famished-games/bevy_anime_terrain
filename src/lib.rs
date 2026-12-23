@@ -16,6 +16,7 @@
 //! or a tone curve will wash them out.
 
 mod art;
+mod broad;
 mod cull;
 mod data;
 mod edits;
@@ -34,6 +35,7 @@ mod noise;
 mod pictures;
 mod plants;
 mod props;
+mod quality;
 mod recipe;
 mod repair;
 mod road_mesh;
@@ -69,6 +71,7 @@ pub use material::{GroundMaterial, StyleUniform};
 pub use noise::{fbm, noise};
 pub use pictures::draw_plant;
 pub use props::Prop;
+pub use quality::TerrainQuality;
 pub use recipe::{AnimeTerrain, GrassSource, HeightSource, SurfaceRules, TerrainFunction};
 pub use road_mesh::RoadMaterial;
 pub use road_plan::{PlanHit, PlanNode, PlanNodeKind, PlanRoad, RoadPlan};
@@ -82,7 +85,8 @@ pub mod prelude {
         AnimeTerrain, AnimeTerrainPlugin, AnimeTerrainStyle, CenterLine, GrassSource, GuardRails,
         Habitat, HeightSource, Horizon, Landform, LandformKind, LightShaft, PlantMesh, Prop,
         RoadEnd, RoadNetwork, RoadPlan, RoadProfile, ScatterLayer, Shading, StyledSun, StyledView,
-        Surface, SurfaceRules, TerrainData, TerrainFile, TerrainScene, TerrainView, TreeDesign,
+        Surface, SurfaceRules, TerrainData, TerrainFile, TerrainQuality, TerrainScene, TerrainView,
+        TreeDesign,
     };
 }
 
@@ -91,6 +95,7 @@ pub struct AnimeTerrainPlugin;
 impl Plugin for AnimeTerrainPlugin {
     fn build(&self, app: &mut App) {
         load_shader_library!(app, "shaders/common.wesl");
+        load_shader_library!(app, "shaders/strokes.wesl");
         load_shader_library!(app, "shaders/plant_field.wesl");
         load_shader_library!(app, "shaders/inspect.wesl");
         embedded_asset!(app, "shaders/inspect_mesh.wesl");
@@ -101,6 +106,7 @@ impl Plugin for AnimeTerrainPlugin {
         embedded_asset!(app, "shaders/plant_shadow.wesl");
         embedded_asset!(app, "shaders/sky.wesl");
         embedded_asset!(app, "shaders/rays.wesl");
+        embedded_asset!(app, "shaders/enlarge.wesl");
         embedded_asset!(app, "shaders/fall.wesl");
         embedded_asset!(app, "shaders/shafts.wesl");
         embedded_asset!(app, "meshes/grass.glb");
@@ -129,6 +135,7 @@ impl Plugin for AnimeTerrainPlugin {
             MaterialPlugin::<inspect::InspectMaterial>::default(),
             cull::plugin,
             light::plugin,
+            quality::plugin,
             upload::plugin,
         ))
         .init_resource::<BuiltinPlants>()
@@ -150,6 +157,7 @@ impl Plugin for AnimeTerrainPlugin {
                 (
                     generate::apply_painting,
                     generate::apply_style,
+                    quality::apply,
                     props::place_props,
                     shafts::place_shafts,
                 ),

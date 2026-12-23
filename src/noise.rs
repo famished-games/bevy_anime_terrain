@@ -1,5 +1,7 @@
 //! Small seeded gradient noise, so the crate needs no extra dependency.
 
+use std::{cell::Cell, f32::consts::TAU};
+
 use bevy::math::{IVec2, Vec2};
 
 pub(crate) fn hash(x: i32, y: i32, seed: u32) -> u32 {
@@ -16,20 +18,43 @@ pub(crate) fn random(x: i32, y: i32, seed: u32) -> f32 {
     (hash(x, y, seed) >> 8) as f32 / (1u32 << 24) as f32
 }
 
+/// The corners of a cell of the noise.
+const CORNERS: [IVec2; 4] = [IVec2::ZERO, IVec2::X, IVec2::Y, IVec2::ONE];
+
+/// Which way the noise rises at each of the [`CORNERS`] of a cell.
+fn slopes(cell: IVec2, seed: u32) -> [Vec2; 4] {
+    type Known = Cell<Option<(IVec2, u32, [Vec2; 4])>>;
+    thread_local! {
+        // What takes time is their sines, and the next point is mostly in the same cell.
+        static LAST: [Known; 64] = const { [const { Cell::new(None) }; 64] };
+    }
+    let key = cell.x as u32 ^ (cell.y as u32).wrapping_mul(5) ^ seed.wrapping_mul(11);
+    LAST.with(|last| {
+        let last = &last[key as usize % last.len()];
+        if let Some((at, of, slopes)) = last.get()
+            && at == cell
+            && of == seed
+        {
+            return slopes;
+        }
+        let slopes = CORNERS.map(|corner| {
+            let at = cell.wrapping_add(corner);
+            Vec2::from_angle(random(at.x, at.y, seed) * TAU)
+        });
+        last.set(Some((cell, seed, slopes)));
+        slopes
+    })
+}
+
 /// Gradient noise, roughly in `-1..1`.
 pub fn noise(p: Vec2, seed: u32) -> f32 {
     let cell = p.floor();
     let f = p - cell;
-    let c = cell.as_ivec2();
-    let corner = |dx: i32, dy: i32| {
-        let o = IVec2::new(dx, dy);
-        let angle =
-            random(c.x.wrapping_add(dx), c.y.wrapping_add(dy), seed) * std::f32::consts::TAU;
-        Vec2::from_angle(angle).dot(f - o.as_vec2())
-    };
+    let slopes = slopes(cell.as_ivec2(), seed);
+    let corner = |i: usize| slopes[i].dot(f - CORNERS[i].as_vec2());
     let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    let bottom = corner(0, 0) + (corner(1, 0) - corner(0, 0)) * u.x;
-    let top = corner(0, 1) + (corner(1, 1) - corner(0, 1)) * u.x;
+    let bottom = corner(0) + (corner(1) - corner(0)) * u.x;
+    let top = corner(2) + (corner(3) - corner(2)) * u.x;
     (bottom + (top - bottom) * u.y) * 1.5
 }
 
@@ -37,18 +62,12 @@ pub fn noise(p: Vec2, seed: u32) -> f32 {
 pub(crate) fn noise_slope(p: Vec2, seed: u32) -> (f32, Vec2) {
     let cell = p.floor();
     let f = p - cell;
-    let c = cell.as_ivec2();
+    let slopes = slopes(cell.as_ivec2(), seed);
     // Slope of each corner, and its height at `p`.
-    let corner = |dx: i32, dy: i32| {
-        let angle =
-            random(c.x.wrapping_add(dx), c.y.wrapping_add(dy), seed) * std::f32::consts::TAU;
-        let slope = Vec2::from_angle(angle);
-        (slope, slope.dot(f - IVec2::new(dx, dy).as_vec2()))
-    };
+    let corner = |i: usize| (slopes[i], slopes[i].dot(f - CORNERS[i].as_vec2()));
     let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
     let du = f * f * (f * (f - 2.0) + 1.0) * 30.0;
-    let [(ga, a), (gb, b), (gc, c), (gd, d)] =
-        [corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1)];
+    let [(ga, a), (gb, b), (gc, c), (gd, d)] = [corner(0), corner(1), corner(2), corner(3)];
     let twist = a - b - c + d;
     let value = a + (b - a) * u.x + (c - a) * u.y + twist * u.x * u.y;
     let slope = ga
@@ -58,6 +77,10 @@ pub(crate) fn noise_slope(p: Vec2, seed: u32) -> (f32, Vec2) {
         + du * (Vec2::new(u.y, u.x) * twist + Vec2::new(b - a, c - a));
     (value * 1.5, slope * 1.5)
 }
+
+/// No noise is further from 0: the slopes are of length 1, and the corners half a diagonal
+/// away at most from the middle of a cell, where they add up.
+pub(crate) const NOISE_MOST: f32 = 1.07;
 
 /// Several octaves of [`noise`], roughly in `-1..1`.
 pub fn fbm(p: Vec2, octaves: u32, seed: u32) -> f32 {

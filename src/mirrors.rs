@@ -156,6 +156,14 @@ fn rays() {
 }
 
 #[test]
+fn enlarged() {
+    same(
+        (include_str!("quality.rs"), "Enlarged"),
+        (include_str!("shaders/enlarge.wesl"), "Enlarged"),
+    );
+}
+
+#[test]
 fn inspect() {
     same(
         (include_str!("inspect.rs"), "InspectUniform"),

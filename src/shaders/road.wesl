@@ -4,8 +4,9 @@ import bevy_pbr::render::mesh_functions;
 import bevy_pbr::render::forward_io::{Vertex, VertexOutput, decompress_vertex};
 import bevy_pbr::render::mesh_view_bindings::{globals, view};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
-import package::shaders::common::{Light, Style, cel, cloud_shadow, dirt_color, hash, hazed, puddle, puddles, reflection, snowed, sun, value_noise, weathered};
+import package::shaders::common::{Light, Style, above, cel, cloud_shadow, clouded, grazing_light, hash, hazed, puddle, puddles, reflection, shaded, snowed, stone_color, sun, value_noise, weathered};
 import package::shaders::inspect::{ROAD, inspected};
+import package::shaders::strokes::{Spot, dirt_at, painted, spot_at};
 @if(TRIANGLES)
 import package::shaders::inspect::{edge_at, with_triangles};
 
@@ -39,6 +40,9 @@ fn lamp_light(uv: vec2<f32>) -> f32 {
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> style: Style;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var<uniform> road: Road;
+// See art.rs.
+@group(constants::MATERIAL_BIND_GROUP) @binding(2) var paint: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(3) var paint_sampler: sampler;
 
 @vertex
 fn vertex(in: Vertex) -> VertexOutput {
@@ -128,20 +132,74 @@ fn road_lines(uv: vec2<f32>, to_end: f32, marks: vec2<f32>) -> f32 {
     return max(paint, end_lines(marks.y, x * side, to_end, size));
 }
 
-fn asphalt(light: Light, position: vec3<f32>, tracks: f32, paint: f32) -> vec3<f32> {
-    // Broad flat patches, as brush strokes.
-    let broad = value_noise(position.xz * vec2<f32>(0.35, 0.8));
-    let fine = value_noise(position.xz * vec2<f32>(1.7, 3.1) + 13.0);
-    let tone = 1.0 + (smoothstep(0.42, 0.5, broad) - 0.5) * 0.09
-        + (smoothstep(0.6, 0.68, fine) - 0.3) * 0.06 + tracks * 0.1;
-    let base = style.asphalt.rgb * tone * mix(1.0, 0.7, style.weather.y);
-    let dab = fine - 0.5;
-    let ground = cel(style, light, dab * 0.3, base, style.asphalt_shadow.rgb * tone, base * 1.06);
-    // Paint slightly worn by the traffic.
-    let worn = smoothstep(0.16, 0.24, value_noise(position.xz * 5.0));
-    let lines = style.road_lines.rgb;
-    let dark = lines * mix(vec3<f32>(0.5, 0.52, 0.64), vec3<f32>(1.0), smoothstep(0.25, 0.75, light.shadow));
-    return mix(ground, dark * light.tint, paint * mix(0.55, 1.0, worn));
+// A road is smooth: its whole width has one tone, which changes little by little as it turns
+// away from the sun. The dabs of the ground would cover it with spots of shade.
+fn even_tones(spot: Spot, base: vec3<f32>, shadow: vec3<f32>) -> vec3<f32> {
+    let light = spot.light;
+    let reaching = smoothstep(0.25, 0.75, light.shadow);
+    let sun = reaching * smoothstep(style.cel.x - 0.14, style.cel.x + 0.06, light.value) * clouded(style);
+    return mix(shaded(style, base, shadow), base * light.tint * grazing_light(style, reaching), sun);
+}
+
+// Broad flat patches, paler where the wheels pass, with darker dabs. `lines`: how much of it
+// is under their paint.
+fn asphalt(spot: Spot, wheels: f32, lines: f32) -> vec3<f32> {
+    let grey = style.asphalt.rgb * mix(1.0, 0.7, style.weather.y);
+    let worn = wheels + spot.dabs * 0.9;
+    let rare = smoothstep(10.0, 34.0, spot.away) * 0.25;
+    var tar = grey * mix(0.94, 1.0, above(0.42, spot.strokes.r, spot.pixel.x));
+    tar = mix(tar, grey * 1.08, above(0.6, worn, fwidth(worn)));
+    tar = mix(tar, grey * 0.88, above(0.3 + rare, spot.dabs, spot.pixel.y));
+    let ground = even_tones(spot, tar, style.asphalt_shadow.rgb * (tar / max(grey, vec3<f32>(0.001))));
+    let white = even_tones(spot, style.road_lines.rgb, style.road_lines.rgb * vec3<f32>(0.5, 0.52, 0.64));
+    // Worn by the traffic, by whole flakes.
+    return mix(ground, white, lines * mix(0.45, 1.0, above(-0.36, spot.dabs, spot.pixel.y)));
+}
+
+// Slabs behind a curb, each of its own tone. `at`: metres from the curb and along it.
+fn slabs(spot: Spot, at: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
+    let curb = at.x < 0.22;
+    let slab = vec2<f32>(floor((at.x - 0.22) / 0.9), floor(at.y / 1.2));
+    var tone = select(0.95 + 0.09 * hash(slab), 1.09, curb);
+    let joint = max(cover(fract(at.y / 1.2) * 1.2, 0.0, 0.05, size.y), cover(at.x, 0.2, 0.25, size.x));
+    let row = cover(fract((at.x - 0.22) / 0.9) * 0.9, 0.0, 0.05, size.x) * f32(!curb);
+    tone *= 1.0 - 0.24 * max(joint, row);
+    return stone_ground(spot, tone * mix(1.0, 0.95, above(0.32, spot.dabs, spot.pixel.y)));
+}
+
+fn stone_ground(spot: Spot, tone: f32) -> vec3<f32> {
+    let base = style.sidewalk.rgb * tone;
+    return even_tones(spot, base, base * vec3<f32>(0.5, 0.53, 0.66));
+}
+
+// Which tone the stone at a point of a wall has, from -0.5 to 0.5. `at`: see `Masonry` in
+// road_mesh.rs, as `opening`.
+fn stone_at(at: vec2<f32>, opening: vec3<f32>) -> f32 {
+    // Around the opening, longer stones stand out.
+    let over = max(at.y - opening.y, 0.0);
+    let ring = length(vec2<f32>(at.x / opening.x, over / opening.z));
+    let row = floor(at.y);
+    if ((ring - 1.0) * min(opening.x, opening.z) < 0.95) {
+        let turn = floor(atan2(over / opening.z, at.x / opening.x) * 4.1);
+        return hash(vec2<f32>(select(turn, row + 40.0 * sign(at.x), over <= 0.0), 77.0)) * 0.5;
+    }
+    let long = 1.7 + 0.9 * hash(vec2<f32>(row, 3.0));
+    return hash(vec2<f32>(floor(at.x / long + hash(vec2<f32>(row, 9.0))), row)) - 0.5;
+}
+
+// A wall of large stones cut in the rock of the place, each of one tone.
+fn masonry(light: Light, normal: vec3<f32>, at: vec2<f32>, opening: vec3<f32>) -> vec3<f32> {
+    // No line is quite straight.
+    let bent = at + (vec2<f32>(value_noise(at * 1.3), value_noise(at.yx * 1.3 + 7.0)) - 0.5) * 0.16;
+    // Four points of the pixel, for borders without steps.
+    let x = dpdx(at) * 0.25;
+    let y = dpdy(at) * 0.25;
+    let tone = (stone_at(bent + x + y, opening) + stone_at(bent + x - y, opening)
+        + stone_at(bent - x + y, opening) + stone_at(bent - x - y, opening)) * 0.25;
+    let base = mix(style.rock_a.rgb, style.rock_b.rgb, tone + 0.5) * mix(0.85, 1.0, above(0.5, at.y, fwidth(at.y)));
+    let given = dot(normal, light.direction);
+    return stone_color(style, light, base, style.rock_shadow.rgb, given + tone * 0.5, vec2<f32>(given - 0.19, given + 0.17),
+        given, normal.y * 0.4 + tone * 0.45, smoothstep(0.25, 0.75, light.shadow) * clouded(style));
 }
 
 @fragment
@@ -157,12 +215,14 @@ fn fragment(
         // Gentle slopes keep an even tone.
         normal = normalize(normal + vec3<f32>(0.0, 1.5, 0.0));
     }
-    var light = sun(normal, position, in.position.xy, 0.0);
+    // What stands has sides which the sun only grazes: they would be in their own shadow.
+    let clear = select(0.0, 0.12, matter > 4.5);
+    var light = sun(normal, position + normal * clear, in.position.xy, 0.0);
     light.shadow *= cloud_shadow(style, position.xz, globals.time);
     let size = max(fwidth(in.uv), vec2<f32>(0.0001));
-    let paint = road_lines(in.uv, in.uv_b.x, in.color.rg);
+    let lines = road_lines(in.uv, in.uv_b.x, in.color.rg);
     let edge = in.color.r * cover(in.uv.x, 0.24, 0.4, size.x);
-    let dab = value_noise(position.xz * vec2<f32>(3.1, 6.3)) - 0.5;
+    let spot = spot_at(style, light, position, normal, painted(paint, paint_sampler, position, dpdx(position), dpdy(position)));
 
     var color: vec3<f32>;
     if (matter < 0.5) {
@@ -170,31 +230,20 @@ fn fragment(
         let lane = road.shape.y;
         let in_lane = abs(fract(in.uv.x / lane + fract(road.shape.z * 0.5)) - 0.5) * lane;
         let wheels = 1.0 - smoothstep(0.25, 0.6, abs(in_lane - 0.8));
-        color = asphalt(light, position, wheels, paint);
+        color = asphalt(spot, wheels, lines);
     } else if (matter < 1.5) {
-        color = asphalt(light, position, 0.0, edge);
+        color = asphalt(spot, 0.0, edge);
+    } else if (matter < 2.5) {
+        color = slabs(spot, in.uv, size);
     } else if (matter < 3.5) {
-        var tone = 1.0;
-        if (matter < 2.5) {
-            // Curb stones, then slabs.
-            let curb = in.uv.x < 0.22;
-            let slab = vec2<f32>(floor((in.uv.x - 0.22) / 0.9), floor(in.uv.y / 1.2));
-            tone = select(0.95 + 0.09 * hash(slab), 1.09, curb);
-            let joint = max(cover(fract(in.uv.y / 1.2) * 1.2, 0.0, 0.05, size.y),
-                cover(in.uv.x, 0.2, 0.25, size.x));
-            let row = cover(fract((in.uv.x - 0.22) / 0.9) * 0.9, 0.0, 0.05, size.x) * f32(!curb);
-            tone *= 1.0 - 0.24 * max(joint, row);
-        } else {
-            tone = 0.86;
-        }
-        let base = style.sidewalk.rgb * tone;
-        color = cel(style, light, dab, base, base * vec3<f32>(0.5, 0.53, 0.66), base * 1.05);
+        color = stone_ground(spot, 0.86);
     } else if (matter < 4.5) {
-        let grit = smoothstep(0.45, 0.6, value_noise(position.xz * 4.0));
-        color = dirt_color(style, light, dab, grit);
-    } else {
+        color = dirt_at(style, spot, 0.0);
+    } else if (matter < 5.5) {
         let base = in.color.rgb;
         color = cel(style, light, 0.0, base, base * vec3<f32>(0.5, 0.52, 0.66), base * 1.08);
+    } else {
+        color = masonry(light, normal, in.uv, in.color.rgb);
     }
     if (matter < 1.5) {
         // Wet asphalt mirrors the sky, and holds puddles.
@@ -203,14 +252,14 @@ fn fragment(
         color = mix(color, reflection(style, position), style.weather.y * grazing * 0.35);
         color = mix(color, puddle(style, color, position), puddles(style, position, normal) * 0.8);
     }
-    color = snowed(style, light, color, normal, dab + 0.5);
+    color = snowed(style, light, color, normal, spot.strokes.b);
     var seen = weathered(style, color);
     let dark = smoothstep(0.25, 0.6, style.weather.x);
     if (matter < 1.5) {
         // Lit after the night has darkened the rest.
         let pool = lamp_light(in.uv);
         seen += (color * vec3<f32>(1.5, 1.25, 0.8) + vec3<f32>(0.16, 0.12, 0.05)) * pool * dark;
-    } else if (matter > 4.5 && in.color.r > 0.9 && in.color.b < in.color.r * 0.8) {
+    } else if (matter > 4.5 && matter < 5.5 && in.color.r > 0.9 && in.color.b < in.color.r * 0.8) {
         // The glass of a lamp.
         seen = mix(seen, vec3<f32>(4.0, 3.4, 2.2), dark);
     }

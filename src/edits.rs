@@ -79,6 +79,20 @@ impl<T: EditValue> EditGrid<T> {
             .map_or(T::default(), |tile| tile[index])
     }
 
+    /// The values around one, row by row, or `None` if there is nothing there.
+    fn around_one(&self, home: IVec2) -> Option<[T; 9]> {
+        let at = |i: usize| home.wrapping_add(IVec2::new(i as i32 % 3 - 1, i as i32 / 3 - 1));
+        let ((tile, first), (last_tile, _)) = (Self::split(at(0)), Self::split(at(8)));
+        if tile != last_tile {
+            return Some(std::array::from_fn(|i| self.get(at(i))));
+        }
+        // Finding a tile takes longer than reading it.
+        let tile = self.tiles.get(&tile)?;
+        Some(std::array::from_fn(|i| {
+            tile[first + i / 3 * TILE as usize + i % 3]
+        }))
+    }
+
     pub fn set(&mut self, at: IVec2, value: T) {
         let (key, index) = Self::split(at);
         match self.tiles.get_mut(&key) {
@@ -240,6 +254,12 @@ fn spline(x: f32) -> [f32; 3] {
     ]
 }
 
+/// The nearest value to a point given in cells, and the weights around it along each axis.
+fn splines(g: Vec2) -> (IVec2, [f32; 3], [f32; 3]) {
+    let home = g.round();
+    (home.as_ivec2(), spline(g.x - home.x), spline(g.y - home.y))
+}
+
 impl EditGrid<f32> {
     pub(crate) fn make_finite(&mut self) {
         for tile in self.tiles.values_mut() {
@@ -256,15 +276,13 @@ impl EditGrid<f32> {
         if self.tiles.is_empty() {
             return 0.0;
         }
-        let g = p / self.cell;
-        let home = g.round();
-        let (wx, wy) = (spline(g.x - home.x), spline(g.y - home.y));
-        let home = home.as_ivec2();
+        let (home, wx, wy) = splines(p / self.cell);
+        let Some(values) = self.around_one(home) else {
+            return 0.0;
+        };
         let mut sum = 0.0;
-        for (dy, wy) in (-1..=1).zip(wy) {
-            for (dx, wx) in (-1..=1).zip(wx) {
-                sum += self.get(home.wrapping_add(IVec2::new(dx, dy))) * wx * wy;
-            }
+        for (i, value) in values.into_iter().enumerate() {
+            sum += value * wx[i % 3] * wy[i / 3];
         }
         sum
     }
@@ -320,15 +338,19 @@ pub fn blend_surface(
     })
 }
 
-/// Bilinear weights, from 0 to 1.
+/// Weights from 0 to 1. As smooth as the heights: a path one cell wide would be a saw.
 pub(crate) fn sample_surface(grid: &EditGrid<SurfaceWeights>, p: Vec2) -> [f32; 5] {
     let mut sum = [0.0; 5];
-    if !grid.tiles.is_empty() {
-        bilinear(p / grid.cell, |at, weight| {
-            for (sum, value) in sum.iter_mut().zip(grid.get(at)) {
-                *sum += value as f32 / 255.0 * weight;
-            }
-        });
+    if grid.tiles.is_empty() {
+        return sum;
+    }
+    let (home, wx, wy) = splines(p / grid.cell);
+    let around = grid.around_one(home).into_iter().flatten();
+    for (i, values) in around.enumerate() {
+        let weight = wx[i % 3] * wy[i / 3] / 255.0;
+        for (sum, value) in sum.iter_mut().zip(values) {
+            *sum += value as f32 * weight;
+        }
     }
     sum
 }

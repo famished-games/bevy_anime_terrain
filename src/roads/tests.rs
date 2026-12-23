@@ -193,6 +193,29 @@ fn a_bridge_spans_the_valley_and_leaves_it_alone() {
 }
 
 #[test]
+fn a_hump_under_a_bridge_changes_what_grows_there() {
+    let mut roads = RoadNetwork::default();
+    roads
+        .road(start())
+        .straight(50.0)
+        .bridge(|b| b.straight(60.0))
+        .straight(50.0);
+    let map = |ground: fn(Vec2) -> f32| RoadMap::new(&roads, Vec2::splat(200.0), None, ground);
+    // Up to the deck, or nearly.
+    let hump = |p: Vec2| valley(p).max(-0.8 - p.length());
+    let changes = |old: &Option<Arc<RoadMap>>, new: &Option<Arc<RoadMap>>| {
+        let mut areas = Vec::new();
+        RoadMap::changes(old.as_deref(), new.as_deref(), &mut areas);
+        areas
+    };
+    let (before, after) = (map(valley), map(hump));
+    assert!(changes(&before, &map(valley)).is_empty());
+    // On the side of the road too, away from the hump.
+    let side = Vec2::new(0.0, 3.0);
+    assert!(changes(&before, &after).iter().any(|a| a.contains(side)));
+}
+
+#[test]
 fn a_tunnel_goes_through_the_hill() {
     let hill = |p: Vec2| -valley(p);
     let mut roads = RoadNetwork::default();

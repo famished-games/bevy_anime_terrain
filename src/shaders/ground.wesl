@@ -1,7 +1,8 @@
 import bevy_pbr::render::forward_io::VertexOutput;
 import bevy_pbr::render::mesh_view_bindings::{globals, view};
-import package::shaders::common::{Light, Style, air, apply_haze, cel, clouded, cloud_shadow, puddle, puddles, snowed, decode_normal, dirt_color, beneath, dapple, far_blur, grass_color, grazing_light, hash, meadow, shaded, sun, turned, value_noise, wind_wave, gust_sheen, squall};
+import package::shaders::common::{Light, Style, above, air, apply_haze, clouded, cloud_shadow, puddle, puddles, snowed, decode_normal, beneath, dapple, far_blur, grass_color, hash, meadow, stone_color, sun, turned, value_noise, wind_wave, gust_sheen, squall};
 import package::shaders::inspect::{GROUND, inspected};
+import package::shaders::strokes::{Spot, crisp, dirt_at, flat_tones, painted, spot_at};
 @if(TRIANGLES)
 import package::shaders::inspect::{edge_at, with_triangles};
 
@@ -26,9 +27,14 @@ struct Portals {
     boxes: array<vec4<f32>, 32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(8) var<uniform> portals: Portals;
+// The whole of the ground around each point: X and Z of its normal, then half of its
+// `rise_of` where it is the steepest. See broad.rs.
+@group(constants::MATERIAL_BIND_GROUP) @binding(9) var broad: texture_2d<f32>;
 
+// Only for the tiles near a tunnel, see `ground_of` in generate.rs.
 // Whether a point of the ground is in the mouth of a tunnel, where it must open: behind
 // its front wall, under its vault.
+@if(MOUTHS)
 fn in_mouth(position: vec3<f32>) -> bool {
     for (var i = 0u; i < portals.count.x; i++) {
         let a = portals.boxes[2u * i];
@@ -46,147 +52,354 @@ fn in_mouth(position: vec3<f32>) -> bool {
 // Same as `DEEPEST` in data.rs.
 const DEEPEST: f32 = 12.0;
 
-// A texture must have the size of brush strokes from anywhere: `size` metres around a
-// camera `near` metres away, twice as large each time it is twice as far.
-struct Scale {
-    size: f32,
-    // How much of the next size.
-    next: f32,
-}
-
-fn scale_at(position: vec3<f32>, size: f32, near: f32) -> Scale {
-    let level = log2(max(distance(position, view.world_position) / near, 1.0));
-    return Scale(size * exp2(floor(level)), smoothstep(0.6, 1.0, fract(level)));
-}
-
-// The same painting, taken elsewhere from one area to the next, so that it never seems
-// to repeat itself.
-fn strokes_at(p: vec2<f32>, x: vec2<f32>, y: vec2<f32>) -> vec4<f32> {
-    let area = value_noise(p * 0.9 + 4.0) * 7.0;
-    let rank = floor(area);
-    let part = smoothstep(0.35, 0.65, area - rank);
-    var here = vec4<f32>(0.0);
-    if (part < 1.0) {
-        here = textureSampleGrad(paint, paint_sampler, p + fract(rank * vec2<f32>(0.618, 0.387)), x, y);
-    }
-    if (part <= 0.0) {
-        return here;
-    }
-    let there = textureSampleGrad(paint, paint_sampler, p + fract((rank + 1.0) * vec2<f32>(0.618, 0.387)), x, y);
-    return mix(here, there, part);
-}
-
-// See art.rs. Strokes lie on the ground, seen from above.
-fn painted(position: vec3<f32>, x: vec3<f32>, y: vec3<f32>) -> vec4<f32> {
-    let scale = scale_at(position, 13.0, 38.0);
-    let k = 1.0 / scale.size;
-    let close = strokes_at(position.xz * k, x.xz * k, y.xz * k);
-    if (scale.next <= 0.0) {
-        return close;
-    }
-    let far = strokes_at(position.xz * k * 0.5, x.xz * k * 0.5, y.xz * k * 0.5);
-    return mix(close, far, scale.next);
-}
-
 struct Rock {
-    // Which way the blocks lean, all sizes together.
+    // Slope of the faces of the stones, in the world.
     tilt: vec3<f32>,
-    // Random, the same for a whole block.
+    // The same without their chips, then the tone.
+    block: vec4<f32>,
+    // Random, the same for a whole stone, from -0.5 to 0.5.
     tone: f32,
-    // 1 in the cracks.
-    crack: f32,
+    // What the stones above hide from the sky.
+    hidden: f32,
 }
 
-// As `strokes_at`: no block is seen twice in a row.
-fn blocks_at(p: vec2<f32>, x: vec2<f32>, y: vec2<f32>) -> vec4<f32> {
+// The painting is laid on the rock from the nearest of a few directions: walls, slopes and
+// flat ground, seen from eight sides.
+struct Side {
+    right: vec3<f32>,
+    up: vec3<f32>,
+    // Another part of the painting on each.
+    shift: vec2<f32>,
+}
+
+// `turn` is in eighths of a turn, `rise` from 0 for a wall to 2 for flat ground.
+fn side_of(turn: f32, rise: f32) -> Side {
+    let around = select(turn, 0.0, rise > 1.5) * 0.7853982;
+    let back = vec3<f32>(-sin(around), 0.0, -cos(around));
+    let up = back * sin(rise * 0.7853982) + vec3<f32>(0.0, cos(rise * 0.7853982), 0.0);
+    return Side(vec3<f32>(-back.z, 0.0, back.x), up, fract(vec2<f32>(turn * 0.37, 0.0) + rise * vec2<f32>(0.41, 0.23)));
+}
+
+// From which side a slope is painted. As `rise` in broad.rs.
+fn rise_of(normal: vec3<f32>) -> f32 {
+    return clamp((1.15 - acos(clamp(normal.y, 0.0, 1.0))) / 0.48, 0.0, 2.0);
+}
+
+// The sides a point is painted from: the nearest one, and the next near a border.
+struct Sides {
+    first: Side,
+    second: Side,
+    // From 0, right in front of the first, to 0.5, halfway to the second.
+    far: f32,
+}
+
+fn sides_of(way: vec2<f32>, rise: f32) -> Sides {
+    let at = vec2<f32>(atan2(way.x, way.y) / 0.7853982, rise);
+    let nearest = round(at);
+    let off = at - nearest;
+    let far = abs(off) * vec2<f32>(f32(nearest.y < 1.5), 1.0);
+    let step = select(vec2<f32>(0.0, sign(off.y)), vec2<f32>(sign(off.x), 0.0), far.x > far.y);
+    let next = nearest + step;
+    return Sides(side_of(nearest.x, nearest.y), side_of(next.x, next.y), max(far.x, far.y));
+}
+
+// What the rock of a point is a part of.
+struct Lie {
+    sides: Sides,
+    // The normal of all that is around, as steep as it is here.
+    whole: vec3<f32>,
+    // 1 on the narrow band where a wall meets the ground.
+    foot: f32,
+}
+
+// Its sides are those of the whole of the cliff, or each of its bumps would cut the stones.
+// `normal`: that of the map, `smooth_normal`: without its bumps, `face`: that of the triangle.
+fn lie_at(uv: vec2<f32>, normal: vec3<f32>, smooth_normal: vec3<f32>, face: vec3<f32>, around: bool) -> Lie {
+    var whole = vec3<f32>(smooth_normal.xz * 0.5 + 0.5, rise_of(face) * 0.5);
+    if (!around) {
+        whole = textureSampleLevel(broad, map_sampler, uv, 0.0).xyz;
+    }
+    let way = normalize(whole.xy - 0.5 + vec2<f32>(1e-5));
+    var sides = sides_of(way, whole.z * 2.0);
+    if (dot(cross(sides.first.right, sides.first.up), face) < 0.5) {
+        // The ground turns too fast there: stones would be stretched along it.
+        sides = sides_of(face.xz, rise_of(face));
+    }
+    var foot = 0.0;
+    if (whole.z < 0.55 && normal.y > 0.5) {
+        let reach = max(0.7 / max(style.extent.xy, vec2<f32>(1.0)), 1.5 / vec2<f32>(textureDimensions(map_texture)));
+        let above = decode_normal(textureSampleLevel(map_texture, map_sampler, uv - way * reach, 0.0));
+        foot = smoothstep(0.08, 0.16, normal.y - above.y);
+    }
+    let turned_as = way * length(smooth_normal.xz);
+    return Lie(sides, normalize(smooth_normal + vec3<f32>(turned_as.x, smooth_normal.y, turned_as.y)), foot);
+}
+
+// Which of two paintings shows where they meet: `part` goes from 0 to 1 as one takes over
+// from the other. Whole stones of each stand before those of the other, from `reach` before
+// the middle, rather than being cut by a line.
+fn meeting(part: f32, first: f32, second: f32, reach: f32, pixel: f32) -> f32 {
+    return above(0.5, part + clamp((second - first) * 3.0, -1.0, 1.0) * reach, pixel);
+}
+
+// The painting, turned over in one area out of two and taken elsewhere from one to the next:
+// no stone is seen twice in a row.
+fn stones_in(rank: f32, p: vec2<f32>, x: vec2<f32>, y: vec2<f32>) -> vec4<f32> {
+    let over = vec2<f32>(1.0 - 2.0 * fract(rank * 0.5) * 2.0, 1.0);
+    let s = textureSampleGrad(rock, rock_sampler, (p + rank * vec2<f32>(0.618, 0.387)) * over, x * over, y * over);
+    return vec4<f32>((s.r - 0.5) * over.x + 0.5, s.gba);
+}
+
+fn stones_at(p: vec2<f32>, x: vec2<f32>, y: vec2<f32>) -> vec4<f32> {
     let area = value_noise(p * 0.8 + 9.0) * 7.0;
     let rank = floor(area);
-    let part = smoothstep(0.42, 0.58, area - rank);
+    let part = area - rank;
     var here = vec4<f32>(0.0);
-    if (part < 1.0) {
-        here = textureSampleGrad(rock, rock_sampler, p + fract(rank * vec2<f32>(0.618, 0.387)), x, y);
+    if (part < 0.75) {
+        here = stones_in(rank, p, x, y);
     }
-    if (part <= 0.0) {
+    if (part <= 0.25) {
         return here;
     }
-    let there = textureSampleGrad(rock, rock_sampler, p + fract((rank + 1.0) * vec2<f32>(0.618, 0.387)), x, y);
-    return mix(here, there, part);
+    let there = stones_in(rank + 1.0, p, x, y);
+    if (part >= 0.75) {
+        return there;
+    }
+    return mix(here, there, meeting(part, here.b / 0.7, there.b / 0.7, 0.25, clamp((length(x) + length(y)) * 3.0, 0.002, 0.1)));
 }
 
-// The painting of the rock, projected from the sides and from above.
-fn rock_side(position: vec3<f32>, x: vec3<f32>, y: vec3<f32>, weights: vec3<f32>, size: f32) -> Rock {
+fn stones_on(side: Side, position: vec3<f32>, x: vec3<f32>, y: vec3<f32>, k: f32) -> Rock {
+    let p = vec2<f32>(dot(position, side.right), dot(position, side.up)) * k + side.shift;
+    let s = stones_at(p, vec2<f32>(dot(x, side.right), dot(x, side.up)) * k, vec2<f32>(dot(y, side.right), dot(y, side.up)) * k);
+    let slope = (s.rg - 0.5) * 4.0;
+    return Rock(side.right * slope.x + side.up * slope.y, vec4<f32>(0.0), (s.b - 0.5) / 0.7, s.a);
+}
+
+// The stones of a painting of `size` metres.
+fn stones(sides: Sides, position: vec3<f32>, x: vec3<f32>, y: vec3<f32>, size: f32) -> Rock {
     let k = 1.0 / size;
-    var all = Rock(vec3<f32>(0.0), 0.0, 0.0);
-    if (weights.x > 0.01) {
-        let s = blocks_at(position.zy * k, x.zy * k, y.zy * k);
-        let t = (s.rg - 0.5) / 0.7;
-        all.tilt += vec3<f32>(0.0, t.y, t.x) * weights.x;
-        all.tone += s.b * weights.x;
-        all.crack += s.a * weights.x;
+    let first = stones_on(sides.first, position, x, y, k);
+    if (sides.far < 0.25) {
+        return first;
     }
-    if (weights.z > 0.01) {
-        let s = blocks_at(position.xy * k + 0.37, x.xy * k, y.xy * k);
-        let t = (s.rg - 0.5) / 0.7;
-        all.tilt += vec3<f32>(t.x, t.y, 0.0) * weights.z;
-        all.tone += s.b * weights.z;
-        all.crack += s.a * weights.z;
-    }
-    if (weights.y > 0.01) {
-        let s = blocks_at(position.xz * k + 0.71, x.xz * k, y.xz * k);
-        let t = (s.rg - 0.5) / 0.7;
-        all.tilt += vec3<f32>(t.x, 0.0, t.y) * weights.y;
-        all.tone += s.b * weights.y;
-        all.crack += s.a * weights.y * 0.5;
-    }
-    return all;
+    let second = stones_on(sides.second, position, x, y, k);
+    let part = meeting(sides.far, first.tone, second.tone, 0.25, 0.004);
+    return Rock(mix(first.tilt, second.tilt, part), vec4<f32>(0.0), mix(first.tone, second.tone, part), mix(first.hidden, second.hidden, part));
 }
 
-fn rock_at(position: vec3<f32>, x: vec3<f32>, y: vec3<f32>, normal: vec3<f32>) -> Rock {
-    let steep = abs(normal) * vec3<f32>(1.0, 0.8, 1.0);
-    var weights = steep * steep * steep * steep;
-    weights *= weights;
-    weights /= weights.x + weights.y + weights.z;
-    // The small part of a side would only blur the others.
-    weights = max(weights - 0.06, vec3<f32>(0.0));
-    weights /= weights.x + weights.y + weights.z;
-    // Beds rise and fall over a cliff.
-    let p = position + vec3<f32>(0.0, value_noise(position.xz * 0.03 + 19.0) * 9.0, 0.0);
-    let scale = scale_at(position, 17.0, 50.0);
-    var found = rock_side(p, x, y, weights, scale.size);
-    if (scale.next > 0.0) {
-        let far = rock_side(p, x, y, weights, scale.size * 2.0);
-        found.tilt = mix(found.tilt, far.tilt, scale.next);
-        found.tone = mix(found.tone, far.tone, scale.next);
-        found.crack = mix(found.crack, far.crack, scale.next);
+// The same from close, where the border between two faces is several pixels wide: it would be
+// a line of all the tones between theirs. A point there is on the nearest of the two.
+fn sharp_stones(sides: Sides, position: vec3<f32>, x: vec3<f32>, y: vec3<f32>, size: f32, towards: vec3<f32>) -> Rock {
+    let here = stones(sides, position, x, y, size);
+    let v = dot(here.tilt, towards);
+    let change = vec2<f32>(dpdx(v), dpdy(v));
+    // As in art.rs.
+    let texel = size / 1024.0;
+    if (texel < 1.3 * max(length(x), length(y))) {
+        return here;
     }
-    found.tone = (found.tone - 0.5) / 0.7;
+    // From one face to the other, along the ground.
+    let across = cross(x, y);
+    let u = cross(y, across);
+    let slope = (u * change.x + cross(across, x) * change.y) / dot(x, u);
+    let steep = length(slope) * texel;
+    if (steep < 0.01 || steep > 1.0) {
+        return here;
+    }
+    let step = slope / length(slope) * texel * 2.0;
+    let bright = stones(sides, position + step, x, y, size);
+    let dark = stones(sides, position - step, x, y, size);
+    let low = dot(dark.tilt, towards);
+    let range = dot(bright.tilt, towards) - low;
+    if (range < steep * 2.0) {
+        // Not the border of two faces, but the end of another one.
+        return here;
+    }
+    let part = above(0.5, (v - low) / range, (abs(change.x) + abs(change.y)) / range);
+    return Rock(mix(dark.tilt, bright.tilt, part), vec4<f32>(0.0), mix(dark.tone, bright.tone, part), mix(dark.hidden, bright.hidden, part));
+}
+
+// Which of two stones is before the other, rather than a mix of both. `part`: how much of
+// the second.
+fn before(first: Rock, second: Rock, part: f32, pixel: f32) -> Rock {
+    let shown = above(0.5, part + (second.tone - first.tone) * 0.4 * (1.0 - abs(part * 2.0 - 1.0)), pixel);
+    return Rock(mix(first.tilt, second.tilt, shown), vec4<f32>(0.0), mix(first.tone, second.tone, shown), mix(first.hidden, second.hidden, shown));
+}
+
+// The stones of the cliff, then smaller ones between them, as long as they can be told
+// apart. They keep their size up to 300 metres: nothing changes as one walks. Further away,
+// larger ones take their place, or they would be specks.
+fn rock_at(position: vec3<f32>, x: vec3<f32>, y: vec3<f32>, normal: vec3<f32>, sides: Sides, light: vec3<f32>) -> Rock {
+    // Beds rise and fall over a cliff.
+    let p = position + vec3<f32>(0.0, value_noise(position.xz * 0.03 + 19.0) * 6.0, 0.0);
+    let away = distance(position, view.world_position);
+    // What would only be a few pixels wide melts into the stone it is on.
+    let calm = mix(1.0, 3.0, smoothstep(25.0, 130.0, away));
+    let level = max(log2(away / 230.0) / 1.585, 0.0);
+    let size = 34.0 * exp2(floor(level) * 1.585);
+    let part = smoothstep(0.25, 0.65, fract(level));
+    var found = sharp_stones(sides, p, x * calm, y * calm, size, light);
+    if (part > 0.0) {
+        found = before(found, stones(sides, p, x * calm, y * calm, size * 3.0), part, 0.05);
+    }
+    found.block = vec4<f32>(found.tilt, found.tone);
+    let small = smoothstep(45.0, 18.0, away);
+    if (small > 0.0) {
+        let chip = sharp_stones(sides, p, x, y, 6.1, light);
+        let left = small * mix(0.28, 0.7, max(smoothstep(-0.1, -0.35, found.tone), found.hidden));
+        found.tilt += chip.tilt * left;
+        found.tone += chip.tone * left * 0.6;
+        found.hidden = max(found.hidden, chip.hidden * left);
+    }
+    // Slabs rather than blocks where one can walk.
+    let steep = smoothstep(0.92, 0.6, normal.y);
+    found.tilt *= mix(0.5, 1.0, steep);
+    found.block *= vec4<f32>(vec3<f32>(mix(0.5, 1.0, steep)), 1.0);
+    found.hidden *= mix(0.4, 1.0, steep);
     return found;
 }
 
-fn rock_color(light: Light, position: vec3<f32>, normal: vec3<f32>, rock: Rock) -> vec3<f32> {
+fn rock_color(light: Light, position: vec3<f32>, normal: vec3<f32>, lie: Lie, rock: Rock) -> vec3<f32> {
     let facet = normalize(normal + rock.tilt);
-    // Layers of another stone, a little tilted.
-    let height = position.y + position.x * 0.2 - position.z * 0.12 + rock.tone * 2.0;
-    let layers = value_noise(vec2<f32>(height * 0.16, (position.x + position.z) * 0.004));
-    var base = mix(style.rock_a.rgb, style.rock_b.rgb, smoothstep(0.4, 0.6, layers));
-    base *= 1.0 + rock.tone * 0.14;
-    // Between the sun and the shade, faces that only catch some of it.
-    let sun_value = dot(facet, light.direction) - light.direction.y + 0.56;
-    let edge = style.cel.x;
-    let shadow = smoothstep(0.25, 0.75, light.shadow) * clouded(style);
-    let grazed = smoothstep(edge - 0.3, edge - 0.25, sun_value);
-    let lit = smoothstep(edge - 0.07, edge - 0.02, sun_value);
-    let bright = smoothstep(style.cel.y, style.cel.y + 0.05, sun_value);
-    // In the shade too, some faces see more of the sky than others.
-    let toward = normalize(light.direction.xz + vec2<f32>(1e-4, 0.0));
-    let open = facet.y * 0.75 + dot(facet.xz, toward) * 0.35 + rock.tone * 0.1;
-    let shade = mix(0.84, 1.0, smoothstep(0.25, 0.32, open)) * mix(1.0, 1.2, smoothstep(0.58, 0.65, open));
-    let dark = shaded(style, base, style.rock_shadow.rgb) * shade;
-    let dim = mix(dark, base * vec3<f32>(0.72, 0.72, 0.8) * light.tint, 0.62);
-    let warm = light.tint * grazing_light(style, lit);
-    let sunny = mix(mix(dark, dim, grazed), mix(base, style.rock_b.rgb * 1.12, bright) * warm, lit);
-    let color = mix(dark, sunny, shadow);
-    return color * (1.0 - rock.crack * 0.4);
+    // Two stones, in beds a little tilted. Each block is of one of them.
+    let bed = position.y + position.x * 0.2 - position.z * 0.12;
+    let layers = value_noise(vec2<f32>(bed * 0.06, (position.x + position.z) * 0.004)) + rock.block.w * 0.8;
+    let base = mix(style.rock_a.rgb, style.rock_b.rgb, above(0.5, layers, fwidth(layers))) * (1.0 + rock.block.w * 0.08);
+    // Whichever way a cliff faces, its tones must show its stones: they are told from the
+    // light the whole of it gets.
+    let given = dot(normal, light.direction);
+    let middle = vec2<f32>(given * 0.75 + 0.04, given * 0.7 + 0.2);
+    let sun = mix(dot(facet, light.direction) + rock.tone * 0.1, middle.x - 0.1, lie.foot);
+    // As a tree, a cliff has a side in the sun and a side in the shade, which its blocks
+    // only make ragged. Flat ground is in the sun, however low it is.
+    let block = dot(normalize(normal + rock.block.xyz), light.direction);
+    let side = dot(lie.whole, light.direction) - lie.whole.y * (light.direction.y - 0.45) + (block - given) * 0.4 - 0.23;
+    let sky = facet.y - normal.y * 0.75 + rock.tone * 0.15 - max(rock.hidden, lie.foot) * 0.5;
+    let lit = above(-0.5, -rock.hidden, fwidth(rock.hidden)) * crisp(light.shadow) * clouded(style);
+    return stone_color(style, light, base, style.rock_shadow.rgb, sun, middle, side, sky, lit);
+}
+
+// A point of the land, and what is there.
+struct Land {
+    spot: Spot,
+    // Those of the textures of the same names.
+    map: vec4<f32>,
+    cover: vec4<f32>,
+    // How much is under trees too far to be drawn.
+    woods: f32,
+    // What makes the borders between two grounds ragged.
+    edge: f32,
+}
+
+// Seen between the tufts, hence as dark as their roots.
+fn grass_at(land: Land) -> vec3<f32> {
+    let spot = land.spot;
+    let light = spot.light;
+    let p = spot.position.xz;
+    let broad = spot.strokes.r - 0.5;
+    var between = light;
+    between.blur = far_blur(spot.away);
+    between.shade = vec3<f32>(dapple(p, spot.away));
+    let calm = mix(1.0, 0.5, smoothstep(80.0, 500.0, spot.away));
+    var grass = grass_color(style, between, ((spot.strokes.a - 0.5) * 1.2 + broad * 0.5) * calm,
+        clamp(meadow(land.map.g, p, spot.away) + broad * 0.3, 0.0, 1.0))
+        * (1.0 - style.wind_detail.w);
+    let wave = wind_wave(style, p, globals.time, spot.away);
+    let gust = squall(style, p, globals.time);
+    grass = gust_sheen(style, grass * (1.0 - wave * style.wind_detail.z * (1.0 - gust)), gust * 0.8);
+    // Trees too far to be more than a colour.
+    grass = mix(grass, style.grass_shadow.rgb * light.tint * mix(0.62, 1.15, spot.strokes.a * light.shadow), land.woods * 0.8);
+    // Further than the flowers are drawn, the ground takes their colour.
+    let reach = smoothstep(0.65, 0.95, spot.away / style.wet.z);
+    if (reach > 0.0) {
+        let soft = max(style.cel.z, 0.001);
+        let sunny = smoothstep(style.cel.x - soft, style.cel.x + soft, light.value)
+            * smoothstep(0.25, 0.75, light.shadow);
+        let flowers = style.far_tint.rgb * light.tint * mix(vec3<f32>(0.55, 0.6, 0.75), vec3<f32>(0.95), sunny);
+        grass = mix(grass, flowers, style.far_tint.a * reach);
+    }
+    // Rain darkens what it soaks.
+    return grass * mix(1.0, 0.86, style.weather.y);
+}
+
+// Bare earth, which shines once soaked.
+fn mud_at(spot: Spot, grass: f32) -> vec3<f32> {
+    let dirt = dirt_at(style, spot, grass);
+    if (style.wet.x <= 0.0) {
+        return dirt;
+    }
+    // Wet mud: short streaks of sky, on the sides facing the sun.
+    let to_view = normalize(view.world_position - spot.position);
+    let gloss = dot(spot.normal, normalize(spot.light.direction + to_view));
+    let streak = smoothstep(0.74, 0.8, value_noise(spot.position.xz * vec2<f32>(6.0, 19.0) + 31.0));
+    return mix(dirt, style.haze.rgb, smoothstep(0.78, 0.95, gloss) * streak * spot.light.shadow * style.wet.x * 0.4);
+}
+
+fn sand_at(spot: Spot) -> vec3<f32> {
+    var grains = style.sand.rgb * mix(vec3<f32>(0.94, 0.93, 0.92), vec3<f32>(1.0), above(0.4, spot.strokes.r, spot.pixel.x));
+    grains = mix(grains, style.sand.rgb * vec3<f32>(1.05, 1.05, 1.08), above(0.72, spot.strokes.r, spot.pixel.x));
+    return flat_tones(style, spot, grains, grains * vec3<f32>(0.93, 0.88, 0.8), style.sand_shadow.rgb, smoothstep(0.25, 0.75, spot.light.shadow));
+}
+
+fn snow_at(spot: Spot) -> vec3<f32> {
+    let powder = style.snow.rgb * mix(vec3<f32>(0.93, 0.955, 0.985), vec3<f32>(1.0), above(0.36, spot.strokes.r, spot.pixel.x));
+    return flat_tones(style, spot, powder, mix(powder, style.snow_shadow.rgb, 0.45), style.snow_shadow.rgb, crisp(spot.light.shadow));
+}
+
+// The land, from the top down: what is under another ground is not painted. As a derivative
+// also reads the next pixels, each is still told a little further than its border.
+fn land_at(land: Land, uv: vec2<f32>, x: vec3<f32>, y: vec3<f32>, smooth_normal: vec3<f32>, around: bool) -> vec3<f32> {
+    let spot = land.spot;
+    let on_snow = land.cover.g + land.edge * 0.8;
+    let in_snow = fwidth(on_snow);
+    let on_sand = land.cover.b + land.edge * 0.5;
+    let in_sand = fwidth(on_sand);
+    // A ragged border reads as paint rather than as a blur.
+    let on_grass = land.map.r + spot.dabs * 0.35;
+    let in_grass = fwidth(on_grass);
+
+    let snowy = above(0.46, on_snow, in_snow);
+    var hidden = on_snow > 0.46 + in_snow * 2.0;
+    var rocky = 0.0;
+    var stone = vec3<f32>(0.0);
+    // What the snow falls on.
+    var top = spot.normal;
+    if (land.cover.r > 0.08 && !hidden) {
+        let lie = lie_at(uv, spot.normal, smooth_normal, normalize(cross(y, x)), around);
+        let found = rock_at(spot.position, x, y, smooth_normal, lie.sides, spot.light.direction);
+        // Whole blocks come out of the ground.
+        let on_rock = land.cover.r + land.edge * 0.35 + found.tone * 0.28;
+        let in_rock = fwidth(on_rock);
+        rocky = above(0.46, on_rock, in_rock);
+        stone = rock_color(spot.light, spot.position, smooth_normal, lie, found);
+        top = mix(top, normalize(smooth_normal + found.tilt), rocky);
+        hidden = rocky >= 1.0;
+    }
+    var color = vec3<f32>(0.0);
+    if (!hidden) {
+        let sandy = above(0.45, on_sand, in_sand);
+        if (sandy < 1.0) {
+            let grassy = above(0.45, on_grass, in_grass);
+            if (grassy > 0.0) {
+                color = grass_at(land);
+            }
+            if (grassy < 1.0) {
+                color = mix(mud_at(spot, land.map.r), color, grassy);
+            }
+        }
+        if (sandy > 0.0) {
+            color = mix(color, sand_at(spot), sandy);
+        }
+    }
+    color = mix(color, stone, rocky);
+    if (snowy > 0.0) {
+        color = mix(color, snow_at(spot), snowy);
+    }
+    if (style.weather.y > 0.0) {
+        let bare = 1.0 - smoothstep(0.35, 0.55, on_grass);
+        color = mix(color, puddle(style, color, spot.position), puddles(style, spot.position, spot.normal) * bare * (1.0 - snowy));
+    }
+    return snowed(style, spot.light, color, top, spot.strokes.b);
 }
 
 // What still water reflects of the air.
@@ -217,6 +430,9 @@ fn lace(position: vec3<f32>, amount: f32, time: f32) -> f32 {
     let bent = vec2<f32>(value_noise(position.xz * 0.3), value_noise(position.zx * 0.3 + 5.0)) * 0.9;
     let p = position.xz * 0.5 + bent;
     let pixel = length(fwidth(p));
+    if (amount <= 0.04) {
+        return 0.0;
+    }
     let radius = mix(0.78, 0.08, amount);
     let width = max(pixel, 0.03);
     let sheet = smoothstep(radius - width, radius + width, bubbles(p, time));
@@ -257,10 +473,18 @@ fn sea_color(position: vec3<f32>, uv: vec2<f32>, depth: f32, grazing: f32) -> ve
     water *= 0.93 + 0.12 * smoothstep(0.45, 0.55, swell);
     let drift = position.xz * vec2<f32>(0.35, 1.5) + vec2<f32>(time * 0.2, time * 0.12);
     let far = smoothstep(220.0, 60.0, distance(position, view.world_position));
-    let glints = smoothstep(0.75, 0.79, value_noise(drift) * 0.7 + value_noise(drift * 2.7) * 0.3) * far;
-    // Churned water, lighter, around what the waves beat against.
-    let near = coast(uv);
-    water = mix(water, style.shallow_water.rgb * 1.08, near * smoothstep(0.4, 2.5, depth) * 0.45);
+    var glints = 0.0;
+    if (far > 0.0) {
+        glints = smoothstep(0.75, 0.79, value_noise(drift) * 0.7 + value_noise(drift * 2.7) * 0.3) * far;
+    }
+    // Churned water, lighter, around what the waves beat against: where the land drops into
+    // deep water, rather than along beaches, where the crests are enough.
+    let steep = smoothstep(0.4, 2.5, depth);
+    var near = 0.0;
+    if (steep > 0.0) {
+        near = coast(uv) * steep;
+    }
+    water = mix(water, style.shallow_water.rgb * 1.08, near * 0.45);
     water = mix(water, mirrored(position), clamp(grazing * 0.6, 0.0, 1.0));
     // Crests follow the depth, hence the shore, and break as they reach it.
     let phase = fract(depth * 0.55 + time * 0.11 + wobble * 0.22);
@@ -272,14 +496,27 @@ fn sea_color(position: vec3<f32>, uv: vec2<f32>, depth: f32, grazing: f32) -> ve
     // A broken crest leaves foam behind it, which thins out.
     let since = fract(phase - 0.94);
     let trail = smoothstep(0.22, 0.0, since) * broken * shallow;
-    // Waves surge against rocks and cliffs, then draw back: where the land drops into
-    // deep water, rather than along beaches, where the crests are enough.
+    // Waves surge against rocks and cliffs, then draw back.
     let surge = 0.5 + 0.5 * sin(time * 1.1 + wobble * 1.5 + value_noise(position.xz * 0.05) * 6.2831853);
-    let steep = smoothstep(0.4, 2.5, depth);
-    let churn = clamp(near * steep * (0.6 + 0.5 * surge), 0.0, 1.0);
+    let churn = clamp(near * (0.6 + 0.5 * surge), 0.0, 1.0);
     let froth = lace(position, max(trail * 0.7, churn), time);
     let foam = max(max(rolling, lapping), max(glints * 0.45, froth * 0.92));
     return mix(water, style.foam.rgb, clamp(foam, 0.0, 1.0));
+}
+
+// On the shores of the sea, each wave runs up the sand in a thin sheet, edged with foam, then
+// draws back.
+fn lapped(position: vec3<f32>, sand: vec3<f32>, depth: f32, grazing: f32, shadow: f32) -> vec3<f32> {
+    let run = 0.17 * (0.5 + 0.5 * sin(globals.time * 0.55 + value_noise(position.xz * 0.04) * 8.0));
+    let film = (1.0 - smoothstep(run - 0.012, run + 0.012, depth)) * step(0.0, depth);
+    let foam = lace(position * 1.6, smoothstep(run - 0.06, run - 0.01, depth), globals.time);
+    if (film <= 0.0) {
+        return sand;
+    }
+    // Clear and shining: the sand shows through, lighter where it mirrors the sky.
+    let sheet = mix(sand * 1.08, mirrored(position), clamp(0.3 + grazing * 0.5, 0.0, 1.0));
+    let wet = mix(sand, mix(sheet, style.shallow_water.rgb, 0.2), film * 0.7);
+    return mix(wet, style.foam.rgb * mix(0.8, 1.0, shadow), foam * film);
 }
 
 @fragment
@@ -291,9 +528,12 @@ fn fragment(
     var map = textureSample(map_texture, map_sampler, in.uv);
     var cover = textureSample(surface_texture, map_sampler, in.uv);
     let position = in.world_position.xyz;
-    // Like the water level, in the space of the terrain, which stays where it is.
-    if (in_mouth(position)) {
-        discard;
+    // A shader which may leave a hole also runs for all that is hidden: only where there are
+    // tunnels. Like the water level, in the space of the terrain, which stays where it is.
+    @if(MOUTHS) {
+        if (in_mouth(position)) {
+            discard;
+        }
     }
     var normal = decode_normal(map);
     // Beyond the border: see surroundings.rs.
@@ -316,88 +556,43 @@ fn fragment(
     var light = sun(normal, position, in.position.xy, 0.0);
     light.shadow *= cloud_shadow(style, position.xz, globals.time);
     let to_view = normalize(view.world_position - position);
-    // Derivatives must be taken outside of any branch.
+    let grazing = pow(1.0 - max(to_view.y, 0.0), 2.0);
+    // Derivatives are taken before any branch.
     let x = dpdx(position);
     let y = dpdy(position);
-    let strokes = painted(position, x, y);
-    let dabs = strokes.g - 0.5;
-
-    let away = distance(position, view.world_position);
-    let wave = wind_wave(style, position.xz, globals.time, away);
-    // Seen between the tufts, hence as dark as their roots.
-    var meadow_light = light;
-    meadow_light.blur = far_blur(away);
-    let calm = mix(1.0, 0.5, smoothstep(80.0, 500.0, away));
-    meadow_light.shade = vec3<f32>(dapple(position.xz, away));
-    var grass = grass_color(style, meadow_light, ((strokes.a - 0.5) * 1.2 + (strokes.r - 0.5) * 0.5) * calm,
-        clamp(meadow(map.g, position.xz, away) + (strokes.r - 0.5) * 0.3, 0.0, 1.0))
-        * (1.0 - style.wind_detail.w);
-    let gust = squall(style, position.xz, globals.time);
-    grass = gust_sheen(style, grass * (1.0 - wave * style.wind_detail.z * (1.0 - gust)), gust * 0.8);
-    // Trees too far to be more than a colour.
-    grass = mix(grass, style.grass_shadow.rgb * light.tint * mix(0.62, 1.15, strokes.a * light.shadow), woods * 0.8);
-    // Further than the flowers are drawn, the ground takes their colour.
-    let soft = max(style.cel.z, 0.001);
-    let sunny = smoothstep(style.cel.x - soft, style.cel.x + soft, light.value)
-        * smoothstep(0.25, 0.75, light.shadow);
-    let flowers = style.far_tint.rgb * light.tint * mix(vec3<f32>(0.55, 0.6, 0.75), vec3<f32>(0.95), sunny);
-    let reach = away / style.wet.z;
-    grass = mix(grass, flowers, style.far_tint.a * smoothstep(0.65, 0.95, reach));
-    // Rain darkens what it soaks.
-    grass *= mix(1.0, 0.86, style.weather.y);
-    var dirt = dirt_color(style, light, dabs, strokes.r) * mix(1.0, 0.72, style.weather.y);
-    // Wet mud: short streaks of sky, on the sides facing the sun.
-    let gloss = dot(normal, normalize(light.direction + to_view));
-    let streak = smoothstep(0.74, 0.8, value_noise(position.xz * vec2<f32>(6.0, 19.0) + 31.0));
-    dirt = mix(dirt, style.haze.rgb, smoothstep(0.78, 0.95, gloss) * streak * light.shadow * style.wet.x * 0.4);
-
-    // A ragged border reads as paint rather than as a blur.
-    let border = map.r + dabs * 0.35;
-    var color = mix(dirt, grass, smoothstep(0.35, 0.55, border));
-
-    let edge = (strokes.b - 0.5) * 0.4 + (strokes.r - 0.5) * 0.3 + dabs * 0.15;
-    let sandy = smoothstep(0.4, 0.5, cover.b + edge * 0.5);
-    let sand = cel(style, light, dabs * 0.6, style.sand.rgb * mix(0.94, 1.04, strokes.r),
-        style.sand_shadow.rgb, style.sand.rgb);
-    color = mix(color, sand, sandy);
-    if (cover.r > 0.08) {
-        let stone = rock_at(position, x, y, normal);
-        // Whole blocks come out of the ground.
-        let rocky = smoothstep(0.43, 0.49, cover.r + edge * 0.35 + stone.tone * 0.28);
-        color = mix(color, rock_color(light, position, normal, stone), rocky);
+    let level = select(in.uv_b.x - style.wet.y, 1.0, around);
+    var color = vec3<f32>(0.0);
+    var depth = level;
+    // Nothing shows under the water.
+    if (level > -0.1 - fwidth(level) * 2.0) {
+        let strokes = painted(paint, paint_sampler, position, x, y);
+        let spot = spot_at(style, light, position, normal, strokes);
+        let edge = (strokes.b - 0.5) * 0.4 + (strokes.r - 0.5) * 0.3 + spot.dabs * 0.15;
+        color = land_at(Land(spot, map, cover, woods, edge), in.uv, x, y, normalize(in.world_normal), around);
+        // Soaked earth all around the water, then damp.
+        depth += select(spot.dabs * 0.05, 0.0, around);
+        let soaked = depth + (strokes.r - 0.5) * 0.12;
+        let in_soaked = fwidth(soaked);
+        color *= mix(vec3<f32>(0.62, 0.62, 0.66), vec3<f32>(1.0), 0.5 * above(0.09, soaked, in_soaked) + 0.5 * above(0.22, soaked, in_soaked));
+        if (style.wet.w > 0.5) {
+            color = lapped(position, color, depth, grazing, light.shadow);
+        }
     }
-    let snowy = smoothstep(0.42, 0.5, cover.g + edge * 0.8);
-    let snow = cel(style, light, dabs * 0.7, style.snow.rgb * mix(0.955, 1.0, strokes.r),
-        style.snow_shadow.rgb, vec3<f32>(1.0));
-    color = mix(color, snow, snowy);
-    let bare = 1.0 - smoothstep(0.35, 0.55, border);
-    color = mix(color, puddle(style, color, position), puddles(style, position, normal) * bare * (1.0 - snowy));
-    color = snowed(style, light, color, normal, strokes.b);
-
-    // Still water: a flat tone, lighter at grazing angles, with a few drifting dabs.
-    let depth = select(in.uv_b.x - style.wet.y + dabs * 0.05, 1.0, around);
     let shore = 1.0 - smoothstep(-0.02, 0.02, depth);
-    let grazing = pow(1.0 - max(to_view.y, 0.0), 2.0);
-    let drift = position.xz * vec2<f32>(0.7, 2.6) + vec2<f32>(globals.time * 0.15, globals.time * 0.05);
-    let ripples = smoothstep(0.66, 0.7, value_noise(drift));
-    var water = mix(style.water.rgb, mirrored(position), clamp(grazing * 0.75 + ripples * 0.14, 0.0, 1.0));
-    if (style.wet.w > 0.5) {
-        // Nothing but deep water beyond the terrain.
-        let bed = max(cover.a, smoothstep(0.0, 0.02, beyond));
-        water = sea_color(position, in.uv, bed * bed * DEEPEST, grazing);
+    if (shore > 0.0) {
+        var water = vec3<f32>(0.0);
+        if (style.wet.w > 0.5) {
+            // Nothing but deep water beyond the terrain.
+            let bed = max(cover.a, smoothstep(0.0, 0.02, beyond));
+            water = sea_color(position, in.uv, bed * bed * DEEPEST, grazing);
+        } else {
+            // Still water: a flat tone, lighter at grazing angles, with a few drifting dabs.
+            let drift = position.xz * vec2<f32>(0.7, 2.6) + vec2<f32>(globals.time * 0.15, globals.time * 0.05);
+            let ripples = smoothstep(0.66, 0.7, value_noise(drift));
+            water = mix(style.water.rgb, mirrored(position), clamp(grazing * 0.75 + ripples * 0.14, 0.0, 1.0));
+        }
+        color = mix(color, water * mix(0.65, 1.0, light.shadow), shore);
     }
-    // Soaked earth all around.
-    color *= mix(0.6, 1.0, smoothstep(0.06, 0.3, depth));
-    // On the shores of the sea, each wave runs up the sand in a thin sheet, edged with
-    // foam, then draws back.
-    let run = 0.17 * (0.5 + 0.5 * sin(globals.time * 0.55 + value_noise(position.xz * 0.04) * 8.0));
-    let film = (1.0 - smoothstep(run - 0.012, run + 0.012, depth)) * step(0.0, depth) * style.wet.w;
-    // Clear and shining: the sand shows through, lighter where it mirrors the sky.
-    let sheet = mix(color * 1.08, mirrored(position), clamp(0.3 + grazing * 0.5, 0.0, 1.0));
-    color = mix(color, mix(sheet, style.shallow_water.rgb, 0.2), film * 0.7);
-    let edge_foam = lace(position * 1.6, smoothstep(run - 0.06, run - 0.01, depth), globals.time);
-    color = mix(color, style.foam.rgb * mix(0.8, 1.0, light.shadow), edge_foam * film);
-    color = mix(color, water * mix(0.65, 1.0, light.shadow), shore);
     color = apply_haze(style, color, position);
     if (around) {
         // As `reach` in surroundings.rs.

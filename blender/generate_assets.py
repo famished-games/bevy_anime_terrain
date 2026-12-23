@@ -1,9 +1,11 @@
 """Builds the meshes scattered by bevy_anime_terrain.
 
     blender --background --factory-startup --python blender/generate_assets.py
+    blender --background --factory-startup --python blender/generate_assets.py -- rock
 
 Writes src/meshes/*.glb (embedded in the crate) and
 blender/assets.blend, which you can open to tweak the shapes by hand.
+With names, only makes these, and leaves the others as they are.
 
 Conventions expected by the shader:
   * the pivot is at the root of the plant, +Z up in Blender (+Y in Bevy);
@@ -12,6 +14,7 @@ Conventions expected by the shader:
 """
 import math
 import random
+import sys
 from pathlib import Path
 
 import bmesh
@@ -268,11 +271,70 @@ def tree(name="tree", crown=CROWN, subdivisions=2):
     return make_object(name, verts, faces, tints)
 
 
+def cut(stone, point, normal):
+    """Slices off what is beyond this plane."""
+    parts = stone.verts[:] + stone.edges[:] + stone.faces[:]
+    done = bmesh.ops.bisect_plane(stone, geom=parts, dist=1e-5, plane_co=point, plane_no=normal,
+                                  clear_outer=True)
+    rim = [e for e in done["geom_cut"] if isinstance(e, bmesh.types.BMEdge)]
+    if len(rim) >= 3:
+        bmesh.ops.edgeloop_fill(stone, edges=rim)
+
+
+def stone(size, rng, chips):
+    """Cut by planes: a few large faces, each a flat tone whatever the light."""
+    block = bmesh.new()
+    bmesh.ops.create_cube(block, size=2.0)
+    # Sides which lean back, none parallel to another, then a top which leans one way.
+    sides = rng.choice((4, 5))
+    turn = rng.uniform(0, math.tau)
+    planes = []
+    for i in range(sides):
+        a = turn + (i + rng.uniform(-0.2, 0.2)) * math.tau / sides
+        side = Vector((math.cos(a), math.sin(a), rng.uniform(0.05, 0.45))).normalized()
+        planes.append((side, rng.uniform(0.42, 0.5)))
+    a, lean = rng.uniform(0, math.tau), rng.uniform(0.15, 0.45)
+    top = Vector((math.cos(a) * lean, math.sin(a) * lean, 1)).normalized()
+    planes.append((top, rng.uniform(0.36, 0.46)))
+    for way, far in planes:
+        cut(block, way * far, way)
+        # Most of them broke in two or three.
+        across = way.orthogonal().normalized()
+        across.rotate(Matrix.Rotation(rng.uniform(0, math.tau), 3, way))
+        for sign in (1, -1):
+            if rng.random() < 0.75:
+                bent = (way + across * sign * rng.uniform(0.22, 0.5)).normalized()
+                end = max(v.co.dot(bent) for v in block.verts)
+                start = (way * far).dot(bent)
+                cut(block, bent * (start + (end - start) * rng.uniform(0.25, 0.6)), bent)
+    cut(block, Vector((0, 0, -0.3)), Vector((0, 0, -1)))
+    for _ in range(chips):
+        corner = rng.choice([v for v in block.verts if v.co.z > 0.02])
+        way = corner.co.normalized() + Vector((rng.uniform(-0.5, 0.5), rng.uniform(-0.5, 0.5),
+                                               rng.uniform(-0.2, 0.5)))
+        way.normalize()
+        cut(block, corner.co - way * rng.uniform(0.04, 0.12), way)
+    for v in block.verts:
+        v.co = Vector((v.co.x * size[0], v.co.y * size[1], v.co.z * size[2]))
+    return block
+
+
 def rock():
-    """A boulder, 1 m wide, sunk into the ground."""
-    rng = random.Random(5)
+    """A boulder, 1 m wide, sunk into the ground, with a smaller one against it."""
+    rng = random.Random(242)
+    blocks = [(stone((1.0, 0.9, 0.95), rng, 3), Vector((0, 0, 0.12)), 0.0)]
+    a = rng.uniform(0, math.tau)
+    small = stone((0.62, 0.55, 0.66), rng, 2)
+    blocks.append((small, Vector((math.cos(a) * 0.4, math.sin(a) * 0.38, 0.0)), rng.uniform(0, 6)))
     verts, faces = [], []
-    lump(verts, faces, (0, 0, 0.18), 0.52, rng, 0.2, 2, 0.78)
+    for block, place, yaw in blocks:
+        block.transform(Matrix.Translation(place) @ Matrix.Rotation(yaw, 4, "Z"))
+        bmesh.ops.recalc_face_normals(block, faces=block.faces[:])
+        block.verts.index_update()
+        start = len(verts)
+        verts.extend(tuple(v.co) for v in block.verts)
+        faces.extend(tuple(start + v.index for v in face.verts) for face in block.faces)
+        block.free()
     return make_object("rock", verts, faces, [1.0] * len(faces))
 
 
@@ -363,19 +425,33 @@ def export(obj):
     print(f"[assets] {obj.name}: {len(obj.data.loop_triangles)} triangles")
 
 
+MAKERS = {
+    "grass": grass, "flower": flower, "poppy": poppy, "dead_tree": dead_tree,
+    "barbed_wire": barbed_wire, "grass_far": grass_far, "poppy_middle": poppy_middle,
+    "poppy_far": poppy_far, "barbed_wire_far": barbed_wire_far, "pine": pine,
+    "pine_far": lambda: pine("pine_far", ((1.0, 4.6, 1.7), (3.4, 7.1, 1.1)), 3),
+    "snowy_pine": lambda: pine("snowy_pine", snow=True),
+    "snowy_pine_far": lambda: pine("snowy_pine_far", ((1.0, 4.6, 1.7), (3.4, 7.1, 1.1)), 3,
+                                   snow=True),
+    "tree": tree,
+    "tree_far": lambda: tree("tree_far", (((0.0, 0.0, 4.1), 1.95), ((0.2, 0.0, 3.3), 1.75)), 1),
+    "rock": rock,
+}
+names = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+blend = str(ROOT / "blender" / "assets.blend")
 OUT.mkdir(parents=True, exist_ok=True)
-for existing in list(bpy.data.objects):
-    bpy.data.objects.remove(existing)
-objects = [grass(), flower(), poppy(), dead_tree(), barbed_wire(),
-           grass_far(), poppy_middle(), poppy_far(), barbed_wire_far(),
-           pine(), pine("pine_far", ((1.0, 4.6, 1.7), (3.4, 7.1, 1.1)), 3),
-           pine("snowy_pine", snow=True),
-           pine("snowy_pine_far", ((1.0, 4.6, 1.7), (3.4, 7.1, 1.1)), 3, snow=True),
-           tree(), tree("tree_far", (((0.0, 0.0, 4.1), 1.95), ((0.2, 0.0, 3.3), 1.75)), 1),
-           rock()]
+if names:
+    bpy.ops.wm.open_mainfile(filepath=blend)
+for old in list(bpy.data.objects):
+    if not names or old.name in names:
+        mesh = old.data
+        bpy.data.objects.remove(old)
+        if isinstance(mesh, bpy.types.Mesh):
+            bpy.data.meshes.remove(mesh)
+objects = [MAKERS[name]() for name in names or MAKERS]
 for o in objects:
     export(o)
-for i, o in enumerate(objects):
-    o.location.x = i * 4.0  # side by side in the editable file only
+for o in objects:
+    o.location.x = list(MAKERS).index(o.name) * 4.0  # side by side in the editable file only
 bpy.context.preferences.filepaths.save_version = 0
-bpy.ops.wm.save_as_mainfile(filepath=str(ROOT / "blender" / "assets.blend"))
+bpy.ops.wm.save_as_mainfile(filepath=blend)

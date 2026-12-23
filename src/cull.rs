@@ -653,7 +653,7 @@ fn prepare_plants(
             }
             let eye = world_from_local.inverse().transform_point3(eye);
             // Nothing can be told apart beyond the haze.
-            let range = data.max_distance.min(layer.haze_end);
+            let range = layer.distances.end.min(layer.haze_end);
             to.jobs.clear();
             let capacity = layer.plan(eye, &planes, range, shadow, to.jobs.values_mut());
 
@@ -682,13 +682,13 @@ fn prepare_plants(
                 [&layer.map, &layer.surfaces, &layer.heights, &layer.cover].map(|h| images.get(h));
             // Any texture will do for those that do not read it.
             let picture = images.get(layer.picture.as_ref().unwrap_or(&layer.map));
-            let leaves = images.get(&layer.leaves);
+            let painting = images.get(&layer.painting);
             if let (
                 [Some(map), Some(surfaces), Some(heights), Some(cover)],
                 Some(picture),
-                Some(leaves),
+                Some(painting),
                 1..,
-            ) = (textures, picture, leaves, total)
+            ) = (textures, picture, painting, total)
             {
                 meshes.entry(*entity).or_insert_with(|| {
                     let upload = |label, contents, usage| {
@@ -726,13 +726,13 @@ fn prepare_plants(
                     ),
                     bunches2: UVec4::X * u32::from(data.meshes.painted),
                     scales: Vec3::from(data.meshes.scales).extend(0.0),
-                    fades: data.meshes.fades(data.starts),
+                    fades: data.meshes.fades(layer.distances.starts),
                     clip: clip_from_world,
                 });
                 to.field
                     .get_mut()
                     .layer
-                    .set_time(time.elapsed_secs_wrapped());
+                    .set(time.elapsed_secs_wrapped(), &layer.distances);
                 to.field.write_buffer(&device, &queue);
                 to.jobs.write_buffer(&device, &queue);
                 to.args.write_buffer(&device, &queue);
@@ -782,8 +782,8 @@ fn prepare_plants(
                                 survivors.as_entire_binding(),
                                 &picture.texture_view,
                                 &picture.sampler,
-                                &leaves.texture_view,
-                                &leaves.sampler,
+                                &painting.texture_view,
+                                &painting.sampler,
                             )),
                         ),
                     ]);

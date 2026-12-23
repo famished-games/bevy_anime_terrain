@@ -25,7 +25,8 @@ use crate::{
 pub struct TerrainArt {
     /// Brush strokes, seamless. r: broad ones, g: dabs, b: soft blots, a: tufts.
     pub paint: Handle<Image>,
-    /// Faces of a cliff, seamless. rg: which way they lean, b: their tone, a: cracks.
+    /// Stones of a cliff, seamless. rg: slopes of their faces, from -2 to 2, b: their tone,
+    /// a: what the stones above hide from the sky. The top of the cliff is where v is 1.
     pub rock: Handle<Image>,
     /// Bunches of leaves, four a row: broad ones, then needles. r: tone, g: opacity.
     pub leaves: Handle<Image>,
@@ -248,6 +249,9 @@ fn strokes(side: usize, (length, width): (f32, f32), spread: f32, seed: u32) -> 
         around(center, half_length + width, side, |i, p| {
             let x = p.dot(along) / half_length;
             let y = p.perp_dot(along) + bow * x * x;
+            if x.abs() >= 1.0 || y.abs() >= half_width {
+                return;
+            }
             // Hairs of the brush: some run out of paint before the others.
             let bristle = noise(Vec2::new(y * 0.9 + 64.0, 0.5), 4096, hair);
             let end = 1.0 - bristle * 0.45;
@@ -286,81 +290,281 @@ fn paint() -> Painting {
     Painting::new(SIDE, texels.collect(), 4, false)
 }
 
-/// Breaks a seamless canvas of 1 by 1 into blocks: something random about the one at
-/// `p`, and how far the next one is.
-fn block(p: Vec2, count: IVec2, seed: u32) -> (Vec4, f32) {
-    let q = p * count.as_vec2();
-    let cell = q.floor();
-    let (mut nearest, mut second, mut found) = (f32::MAX, f32::MAX, IVec2::ZERO);
-    for dy in -1..=1 {
-        for dx in -1..=1 {
-            let at = cell + Vec2::new(dx as f32, dy as f32);
-            let id = at.as_ivec2().rem_euclid(count);
-            let center = at
-                + 0.5
-                + (Vec2::new(random(id.x, id.y, seed), random(id.x, id.y, seed + 1)) - 0.5) * 0.95;
-            // Some blocks are larger than others.
-            let d = q.distance(center) - random(id.x, id.y, seed + 2) * 0.35;
-            if d < nearest {
-                (second, nearest, found) = (nearest, d, id);
-            } else if d < second {
-                second = d;
+/// How the stones of a [`Course`] are cut.
+struct Cut {
+    /// Of a stone, for its cell.
+    size: f32,
+    /// How far they stand out, in widths of the canvas.
+    height: (f32, f32),
+    /// Slopes of their face, and of their sides.
+    lean: f32,
+    bevel: f32,
+    /// How many cells have a stone.
+    kept: f32,
+}
+
+/// A flat face which leans a little, and its bevelled sides.
+struct Stone {
+    center: Vec2,
+    reach: f32,
+    height: f32,
+    lean: Vec2,
+    tone: f32,
+    /// The slope of each side, and where it begins times this slope.
+    sides: Vec<(Vec2, f32)>,
+}
+
+/// Stones of about the same size on a seamless canvas of 1 by 1, one a cell at most.
+struct Course {
+    count: IVec2,
+    stones: Vec<Option<Stone>>,
+    /// The number of its first face.
+    first: u32,
+}
+
+/// What shows at a point of the canvas.
+#[derive(Clone, Copy, Default)]
+struct Top {
+    height: f32,
+    tilt: Vec2,
+    tone: f32,
+    /// Another number for each face of each stone.
+    face: u32,
+}
+
+impl Course {
+    fn new(count: IVec2, cut: Cut, seed: u32) -> Self {
+        let cells = count.as_vec2();
+        let stone = |i: i32| {
+            let mut dice = Dice::new(seed.wrapping_mul(977) ^ i as u32, 70);
+            if dice.roll() > cut.kept {
+                return None;
+            }
+            let (x, y) = ((i % count.x) as f32, (i / count.x) as f32);
+            // The joints of a bed are not those of the next.
+            let shift = (y % 2.0) * 0.5;
+            let spot = Vec2::new(dice.between(0.2, 0.8) + shift, dice.between(0.25, 0.75));
+            let half = Vec2::new(dice.between(0.65, 1.15), dice.between(0.65, 1.1));
+            let half = half * cut.size / cells;
+            let rank = dice.roll();
+            let lean = Vec2::new(dice.between(-1.0, 1.0), dice.between(-1.0, 1.0));
+            let count = 5 + (dice.roll() * 3.0) as usize;
+            let turn = dice.roll() * TAU;
+            let sides = (0..count).map(|k| {
+                let around = (k as f32 + dice.between(-0.28, 0.28)) / count as f32;
+                let way = Vec2::from_angle(turn + around * TAU);
+                let far = dice.between(0.75, 1.05) / (way / half).length();
+                // Steeper below, where it is dark, than above, where it catches the light.
+                let side = if way.y < 0.0 { 1.5 } else { 0.8 };
+                let slope = cut.bevel * dice.between(0.6, 1.5) * side;
+                (way * slope, far * slope)
+            });
+            Some(Stone {
+                sides: sides.collect(),
+                center: (Vec2::new(x, y) + spot) / cells,
+                reach: half.max_element() * 2.2,
+                height: mix(cut.height.0, cut.height.1, rank),
+                lean: lean * cut.lean,
+                tone: mix(rank, dice.roll(), 0.5),
+            })
+        };
+        Self {
+            count,
+            stones: (0..count.x * count.y).map(stone).collect(),
+            first: seed * 10_000,
+        }
+    }
+
+    /// Lays the stones around `p` over what is already there.
+    fn lay(&self, p: Vec2, top: &mut Top) {
+        let cell = (p * self.count.as_vec2()).floor().as_ivec2();
+        for dy in -2..=2 {
+            // Not twice the same, on the widest ones.
+            for dx in -2..=2.min(self.count.x - 3) {
+                let at = (cell + IVec2::new(dx, dy)).rem_euclid(self.count);
+                let at = (at.y * self.count.x + at.x) as usize;
+                let Some(stone) = &self.stones[at] else {
+                    continue;
+                };
+                let q = p - stone.center;
+                let q = q - q.round();
+                if q.length_squared() > stone.reach * stone.reach {
+                    continue;
+                }
+                let front = stone.height + stone.lean.dot(q);
+                let (mut height, mut slope, mut side) = (front, Vec2::ZERO, 0);
+                for (i, (way, far)) in stone.sides.iter().enumerate() {
+                    // Most are under what is there: no need to know by how much.
+                    if height <= top.height {
+                        break;
+                    }
+                    let edge = front - (q.dot(*way) - far);
+                    if edge < height {
+                        (height, slope, side) = (edge, *way, i + 1);
+                    }
+                }
+                if height > top.height {
+                    *top = Top {
+                        height,
+                        tilt: slope - stone.lean,
+                        tone: stone.tone,
+                        face: self.first + (at * 8 + side) as u32,
+                    };
+                }
             }
         }
     }
-    let luck = |k: u32| random(found.x, found.y, seed + k);
-    (
-        Vec4::new(luck(3), luck(4), luck(5), luck(6)),
-        second - nearest,
-    )
 }
 
-/// The side of a cliff: beds wider than tall, broken in blocks then in chips.
+/// The side of a cliff: large stones, smaller ones between them, all with flat faces. Each
+/// face is then a flat tone, whatever the light.
 fn rock() -> Painting {
     const SIDE: usize = 1024;
-    let brush = strokes(SIDE, (90.0, 22.0), 0.7, 21);
-    let other = strokes(SIDE, (70.0, 18.0), 1.4, 22);
+    const TEXEL: f32 = 1.0 / SIDE as f32;
+    let course = |x, y, size, height, lean, bevel, kept, seed| {
+        let cut = Cut {
+            size,
+            height,
+            lean,
+            bevel,
+            kept,
+        };
+        Course::new(IVec2::new(x, y), cut, seed)
+    };
+    // Of all the draws, one without a large bare face, nor a hole which looks like a door.
+    let courses = [
+        course(3, 5, 0.8, (0.02, 0.1), 0.312, 1.1, 1.0, 81),
+        course(6, 10, 0.76, (0.0, 0.085), 0.512, 1.2, 1.0, 82),
+        course(12, 20, 0.72, (-0.01, 0.046), 0.38, 1.3, 0.75, 83),
+        course(24, 36, 0.68, (-0.01, 0.026), 0.42, 1.4, 0.5, 84),
+    ];
+    // `x` and `y` in texels.
+    let find = |x: f32, y: f32| {
+        let p = Vec2::new(x, y) * TEXEL;
+        // Nothing is straight in there.
+        let bend = Vec2::new(noise(p * 5.0, 5, 23), noise(p * 5.0, 5, 24)) - 0.5;
+        let fine = Vec2::new(noise(p * 24.0, 24, 25), noise(p * 24.0, 24, 26)) - 0.5;
+        let q = p + bend * 0.05 + fine * 0.006;
+        let q = Vec2::new(q.x, q.y + (q.x * TAU).sin() * 0.02);
+        let mut top = Top {
+            height: -1.0,
+            ..default()
+        };
+        courses.iter().for_each(|course| course.lay(q, &mut top));
+        top
+    };
+    let mut tops = vec![Top::default(); SIDE * SIDE];
+    in_parallel(tops.chunks_mut(SIDE).zip(0..), |(row, y)| {
+        for (x, top) in row.iter_mut().enumerate() {
+            *top = find(x as f32 + 0.5, y as f32 + 0.5);
+        }
+    });
+    let mut shade = vec![0.0; SIDE * SIDE];
+    in_parallel(shade.chunks_mut(SIDE).zip(0..), |(row, y)| {
+        for (x, shade) in row.iter_mut().enumerate() {
+            let top = tops[y * SIDE + x];
+            // The light which grazes the stones above comes down on them slightly from the
+            // front: how far this is behind it, in texels. A side steeper than it is dark.
+            const FALL: f32 = 1.1;
+            let mut behind = -top.tilt.y - FALL;
+            for step in 1..64 {
+                let above = tops[(y + step) % SIDE * SIDE + x].height;
+                behind = behind.max((above - top.height) * SIDE as f32 - step as f32 * FALL);
+            }
+            *shade = smooth(-1.0, 1.0, behind);
+        }
+    });
+    without_slivers(&mut shade, SIDE);
     let mut texels = vec![[0.0; 4]; SIDE * SIDE];
     in_parallel(texels.chunks_mut(SIDE).zip(0..), |(row, y)| {
+        let mut found = Vec::new();
         for (x, texel) in row.iter_mut().enumerate() {
-            let p = Vec2::new(x as f32, y as f32) / SIDE as f32;
-            let strokes = Vec2::new(brush[y * SIDE + x], other[y * SIDE + x]) - 0.5;
-            // Nothing is straight in there.
-            let bend = Vec2::new(noise(p * 6.0, 6, 23), noise(p * 5.0, 5, 24)) - 0.5;
-            let fine = Vec2::new(noise(p * 40.0, 40, 25), noise(p * 40.0, 40, 26)) - 0.5;
-            let q = p + bend * 0.11 + fine * 0.007 + strokes * 0.006;
-            let q = Vec2::new(q.x, q.y + (q.x * TAU).sin() * 0.035);
-
-            let (bed, bed_edge) = block(q, IVec2::new(4, 9), 30);
-            let (middle, middle_edge) = block(q, IVec2::new(9, 17), 40);
-            let (small, _) = block(q, IVec2::new(22, 35), 50);
-            // Many blocks do not stand out of their bed, nor chips out of their block.
-            let middle_weight = smooth(0.3, 0.6, middle.w);
-            let small_weight = smooth(0.45, 0.8, small.w) * mix(0.4, 1.0, middle_weight);
-            let lean = |v: Vec4| Vec2::new(v.x, v.y) - 0.5;
-            let tilt = lean(bed) * 0.7
-                + lean(middle) * 0.6 * middle_weight
-                + lean(small) * 0.5 * small_weight
-                + strokes * 0.22;
-            let tone = (bed.z - 0.5) * 0.5
-                + (middle.z - 0.5) * 0.4 * middle_weight
-                + (small.z - 0.5) * 0.3 * small_weight
-                + strokes.x * 0.25;
-            // Cracks come and go.
-            let broken = smooth(0.42, 0.62, noise(p * 9.0, 9, 27));
-            let line = |edge: f32, width: f32| smooth(width, width * 0.25, edge);
-            let crack = (line(bed_edge, 0.05) * 0.9)
-                .max(line(middle_edge, 0.04) * 0.55 * middle_weight)
-                * broken;
+            let top = widest(&tops, SIDE, (x, y), &mut found);
             *texel = [
-                tilt.x * 0.7 + 0.5,
-                tilt.y * 0.7 + 0.5,
-                tone * 0.7 + 0.5,
-                crack,
+                top.tilt.x * 0.25 + 0.5,
+                top.tilt.y * 0.25 + 0.5,
+                (top.tone - 0.5) * 0.7 + 0.5,
+                shade[y * SIDE + x],
             ];
         }
     });
+    soften(&mut texels, SIDE);
     Painting::new(SIDE, texels, 4, false)
+}
+
+/// Half of what is too narrow for a brush, in texels.
+const BRUSH: usize = 3;
+
+/// The face which fills most of what is around a texel. `found` is room to count them.
+fn widest(tops: &[Top], side: usize, (x, y): (usize, usize), found: &mut Vec<(Top, u32)>) -> Top {
+    let at = |dx: usize, dy: usize| {
+        tops[(y + side + dy - BRUSH) % side * side + (x + side + dx - BRUSH) % side]
+    };
+    let here = at(BRUSH, BRUSH);
+    // Most are far from any border.
+    let few = [0, BRUSH, BRUSH * 2];
+    if few
+        .iter()
+        .all(|dy| few.iter().all(|dx| at(*dx, *dy).face == here.face))
+    {
+        return here;
+    }
+    found.clear();
+    for dy in 0..=BRUSH * 2 {
+        for dx in 0..=BRUSH * 2 {
+            let top = at(dx, dy);
+            match found.iter_mut().find(|(other, _)| other.face == top.face) {
+                Some((_, count)) => *count += 1,
+                None => found.push((top, 1)),
+            }
+        }
+    }
+    found
+        .iter()
+        .max_by_key(|(_, count)| *count)
+        .map_or(here, |(top, _)| *top)
+}
+
+/// Takes away the shades too narrow for a brush: they are eaten from their borders, then what
+/// is left grows back, with its corners cut.
+fn without_slivers(shade: &mut [f32], side: usize) {
+    for pass in 0..BRUSH * 2 {
+        let from = shade.to_vec();
+        in_parallel(shade.chunks_mut(side).zip(0..), |(row, y)| {
+            let line = |y: usize| &from[y % side * side..][..side];
+            let (before, here, after) = (line(y + side - 1), line(y), line(y + 1));
+            for (x, shade) in row.iter_mut().enumerate() {
+                let around = [
+                    before[x],
+                    after[x],
+                    here[(x + side - 1) % side],
+                    here[(x + 1) % side],
+                ];
+                *shade = if pass < BRUSH {
+                    around.into_iter().fold(*shade, f32::min)
+                } else {
+                    around.into_iter().fold(*shade, f32::max)
+                };
+            }
+        });
+    }
+}
+
+/// Seen from close, texels are large: with borders which are not steps, the tones a shader
+/// tells from them have smooth outlines.
+fn soften(texels: &mut [Texel], side: usize) {
+    for (across, down) in [(1, 0), (0, 1), (1, 0), (0, 1)] {
+        let from = texels.to_vec();
+        in_parallel(texels.chunks_mut(side).zip(0..), |(row, y)| {
+            for (x, texel) in row.iter_mut().enumerate() {
+                let before = from[(y + side - down) % side * side + (x + side - across) % side];
+                let after = from[(y + down) % side * side + (x + across) % side];
+                for (i, v) in texel.iter_mut().enumerate() {
+                    *v = *v * 0.5 + (before[i] + after[i]) * 0.25;
+                }
+            }
+        });
+    }
 }
 
 /// Bunches of leaves in a row of [`leaves`], and rows.
@@ -558,9 +762,13 @@ fn clouds() -> Painting {
                 for dx in -reach..=reach {
                     let p = Vec2::new(center.x.floor() + dx as f32, (row as f32 + 0.5) / SQUARE);
                     let n = (p - center) / size;
+                    let deep = 1.0 - n.length();
+                    if deep <= 0.0 {
+                        continue;
+                    }
                     // The bottom is flat, with a few waves.
                     let floor = HEIGHT - base + (p.x * 0.07).sin() * 2.0 + (p.x * 0.19).sin();
-                    let cover = ((1.0 - n.length()) * size * 0.8).clamp(0.0, 1.0)
+                    let cover = (deep * size * 0.8).clamp(0.0, 1.0)
                         * smooth(floor + 2.0, floor - tall * 0.16, p.y);
                     if cover <= 0.0 {
                         continue;
@@ -574,7 +782,7 @@ fn clouds() -> Painting {
                         [side.x * 0.5 + 0.5, 0.5 - side.y * 0.5, rank].map(|v| v.clamp(0.0, 1.0));
                     // Sharp against the sky and at the top, melting into the others below.
                     let blend = if n.y < 0.2 { 0.12 } else { 0.75 };
-                    let inner = cover * smooth(0.0, blend, 1.0 - n.length());
+                    let inner = cover * smooth(0.0, blend, deep);
                     let alpha = texel[3].max(cover);
                     let was = texel[3];
                     for (to, v) in texel.iter_mut().zip(new) {

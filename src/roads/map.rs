@@ -8,7 +8,7 @@ use crate::data::smoothstep;
 
 use super::{
     Node,
-    fit::{bank, bridge_water, covered, fitted_knots, portals},
+    fit::{bank, bridge_water, covered, fitted_knots, portals, raised},
     places::mark,
     *,
 };
@@ -91,7 +91,9 @@ pub(crate) const CURB: f32 = 0.15;
 /// Width of the curb around a central island.
 pub(crate) const ISLAND_CURB: f32 = 0.35;
 /// How far from a road the ground can be reshaped.
-const REACH: f32 = 32.0;
+pub(super) const REACH: f32 = 32.0;
+/// How far from a road what grows needs to know it, with some room.
+const CLOSE: f32 = 2.0;
 const BUCKET: f32 = 8.0;
 /// Marks a place, rather than a piece of track, in the buckets.
 const PLACE: u32 = 1 << 31;
@@ -105,10 +107,124 @@ pub(crate) struct RoadMap {
     pub signs: bool,
     pub size: Vec2,
     pub portals: Vec<Portal>,
-    /// Track and first knot of each piece.
-    pieces: Vec<(u32, u32)>,
+    pieces: Vec<Piece>,
     grid: UVec2,
-    buckets: Vec<Vec<u32>>,
+    /// What is within [`REACH`] of each cell of the grid, then within [`CLOSE`].
+    around: Buckets,
+    close: Buckets,
+}
+
+/// What a grid finds in each of its cells, one cell after the other.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Buckets {
+    /// Where each cell ends in `ids`.
+    ends: Vec<u32>,
+    ids: Vec<u32>,
+}
+
+impl Buckets {
+    /// `areas` are in metres from the first corner of the grid.
+    fn new(grid: UVec2, areas: &[(Rect, u32)]) -> Self {
+        let cells = |area: Rect| {
+            let low = (area.min / BUCKET).floor().max(Vec2::ZERO).as_uvec2();
+            let high = (area.max / BUCKET).ceil().max(Vec2::ZERO).as_uvec2();
+            let high = high.min(grid);
+            (low.y..high.y)
+                .flat_map(move |y| (low.x..high.x).map(move |x| (y * grid.x + x) as usize))
+        };
+        let mut ends = vec![0; (grid.x * grid.y) as usize];
+        for cell in areas.iter().flat_map(|(area, _)| cells(*area)) {
+            ends[cell] += 1;
+        }
+        // Where each starts, until it is filled.
+        let mut count = 0;
+        for end in &mut ends {
+            (*end, count) = (count, count + *end);
+        }
+        let mut ids = vec![0; count as usize];
+        for (area, id) in areas {
+            for cell in cells(*area) {
+                ids[ends[cell] as usize] = *id;
+                ends[cell] += 1;
+            }
+        }
+        Self { ends, ids }
+    }
+
+    fn at(&self, cell: usize) -> &[u32] {
+        let start = cell.checked_sub(1).map_or(0, |last| self.ends[last]);
+        &self.ids[start as usize..self.ends[cell] as usize]
+    }
+}
+
+/// The straight line from a knot of a track to the next, with what each measure needs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Piece {
+    track: u32,
+    /// The first one.
+    knot: u32,
+    from: Vec2,
+    axis: Vec2,
+    length: f32,
+    /// Of the asphalt.
+    half_width: f32,
+    /// Whether the track starts here, and whether it ends here.
+    tips: [bool; 2],
+}
+
+/// Where a point is from a [`Piece`].
+#[derive(Clone, Copy)]
+struct Measure {
+    /// Along the piece, from 0 to 1.
+    on: f32,
+    /// From its middle line.
+    lateral: f32,
+    /// Beyond the end of the road, which is cut square.
+    past: Option<f32>,
+    /// See [`Near::asphalt`].
+    asphalt: f32,
+}
+
+impl Piece {
+    fn measure(&self, p: Vec2) -> Measure {
+        let t = (p - self.from).dot(self.axis) / (self.length * self.length);
+        let on = t.clamp(0.0, 1.0);
+        let end = if t < 0.0 {
+            self.tips[0]
+        } else {
+            t > 1.0 && self.tips[1]
+        };
+        let lateral = if end {
+            self.axis.perp_dot(p - self.from).abs() / self.length
+        } else {
+            p.distance(self.from + self.axis * on)
+        };
+        let mut found = Measure {
+            on,
+            lateral,
+            past: end.then(|| (t - on).abs() * self.length),
+            asphalt: 0.0,
+        };
+        found.asphalt = found.beyond(self.half_width);
+        found
+    }
+}
+
+impl Measure {
+    /// Beyond the edge of a road of this width. Negative on it.
+    fn beyond(&self, half_width: f32) -> f32 {
+        let aside = self.lateral - half_width;
+        self.past.map_or(aside, |past| aside.max(past))
+    }
+}
+
+/// What the roads leave to what grows at a point.
+pub(crate) struct Clearance {
+    /// On the island of a roundabout, the distance to its curb.
+    pub island: Option<f32>,
+    /// To the nearest road on the ground, sidewalk included: negative on it. Beyond a metre,
+    /// only that it is further. Plants grow over tunnels, and under bridges that leave them room.
+    pub distance: f32,
 }
 
 pub(super) struct Near {
@@ -124,6 +240,8 @@ pub(super) struct Near {
     pub(super) island: bool,
     /// On a bridge or in a tunnel, and how far from its nearest end.
     pub(super) structure: Option<(Structure, f32)>,
+    /// From the ground, before the roads, up to the asphalt.
+    pub(super) room: f32,
 }
 
 impl Near {
@@ -200,6 +318,7 @@ impl RoadMap {
             if let Some(level) = water {
                 bridge_water(&mut knots, &mut spans, level);
             }
+            raised(&knots, &mut spans, water);
             covered(&knots, &mut spans, &route.profile);
             let marks = ends.map(|end| {
                 end.map_or(Mark::Nothing, |joint| {
@@ -254,54 +373,55 @@ impl RoadMap {
     }
 
     fn index(&mut self) {
-        let (grid, half) = (
-            (self.size / BUCKET).ceil().as_uvec2().max(UVec2::ONE),
-            self.size * 0.5,
-        );
-        let mut buckets = vec![Vec::new(); (grid.x * grid.y) as usize];
-        let mut add = |min: Vec2, max: Vec2, id: u32| {
-            let min = ((min - REACH + half) / BUCKET)
-                .floor()
-                .max(Vec2::ZERO)
-                .as_uvec2();
-            let max = ((max + REACH + half) / BUCKET)
-                .ceil()
-                .max(Vec2::ZERO)
-                .as_uvec2()
-                .min(grid);
-            for y in min.y..max.y {
-                for x in min.x..max.x {
-                    buckets[(y * grid.x + x) as usize].push(id);
-                }
-            }
-        };
-        let mut pieces = Vec::new();
-        for (t, track) in self.tracks.iter().enumerate() {
-            let wide = track.profile.half_width() + track.profile.side().width;
+        let half = self.size * 0.5;
+        let (mut around, mut close) = (Vec::new(), Vec::new());
+        self.pieces.clear();
+        for (t, track) in (0..).zip(&self.tracks) {
+            let half_width = track.profile.half_width();
+            let wide = half_width + track.profile.side().width;
             for (i, w) in track.knots.windows(2).enumerate() {
-                add(
-                    w[0].p.min(w[1].p) - wide,
-                    w[0].p.max(w[1].p) + wide,
-                    pieces.len() as u32,
-                );
-                pieces.push((t as u32, i as u32));
+                let axis = w[1].p - w[0].p;
+                let id = self.pieces.len() as u32;
+                let area = Rect::from_corners(w[0].p + half, w[1].p + half).inflate(wide);
+                around.push((area.inflate(REACH), id));
+                close.push((area.inflate(CLOSE), id));
+                self.pieces.push(Piece {
+                    track: t,
+                    knot: i as u32,
+                    from: w[0].p,
+                    axis,
+                    length: axis.length(),
+                    half_width,
+                    tips: [i == 0, i + 2 == track.knots.len()],
+                });
             }
         }
-        for (i, place) in self.places.iter().enumerate() {
-            let wide = place.reach + 4.0;
-            add(place.center - wide, place.center + wide, i as u32 | PLACE);
+        for (i, place) in (0..).zip(&self.places) {
+            let area = place.around();
+            let area = Rect::from_corners(area.min + half, area.max + half);
+            around.push((area, i | PLACE));
+            let area = place.bounds();
+            let area = Rect::from_corners(area.min + half, area.max + half);
+            close.push((area.inflate(CLOSE), i | PLACE));
         }
-        (self.grid, self.buckets, self.pieces) = (grid, buckets, pieces);
+        self.grid = (self.size / BUCKET).ceil().as_uvec2().max(UVec2::ONE);
+        self.around = Buckets::new(self.grid, &around);
+        self.close = Buckets::new(self.grid, &close);
     }
 
     /// Rectangles outside of which two sets of roads shape the ground in the same way.
     pub(crate) fn changes(old: Option<&Self>, new: Option<&Self>, areas: &mut Vec<Rect>) {
-        type Key = ([u32; 6], [u32; 4]);
+        type Key = ([u32; 6], [u32; 4], [u32; 2]);
         let key = |track: &Track, i: usize| -> Key {
             let (a, b) = (&track.knots[i], &track.knots[i + 1]);
             let (half, side) = (track.profile.half_width(), track.profile.side());
             // A road ends square, hence another shape around its ends.
             let tips = u32::from(i == 0) + 2 * u32::from(i + 2 == track.knots.len());
+            // What grows under a bridge depends on the room there.
+            let bridge = track
+                .span_of(i)
+                .is_some_and(|span| span.kind == Structure::Bridge);
+            let floors = if bridge { [a.floor, b.floor] } else { [0.0; 2] };
             // Nor do bridges and tunnels shape it the same way.
             let tips = tips
                 + 4 * track
@@ -315,6 +435,7 @@ impl RoadMap {
                     side.height.to_bits(),
                     tips,
                 ],
+                floors.map(f32::to_bits),
             )
         };
         let pieces = |map: Option<&Self>| -> HashSet<Key> {
@@ -347,8 +468,7 @@ impl RoadMap {
             }
             for place in &map.places {
                 if !other.is_some_and(|other| other.places.contains(place)) {
-                    let reach = Vec2::splat(place.reach + 4.0 + REACH);
-                    areas.push(Rect::from_center_half_size(place.center, reach));
+                    areas.push(place.around());
                 }
             }
         }
@@ -361,45 +481,47 @@ impl RoadMap {
             .min(self.grid - 1)
     }
 
-    fn bucket(&self, p: Vec2) -> &[u32] {
+    fn bucket<'a>(&self, buckets: &'a Buckets, p: Vec2) -> &'a [u32] {
         let cell = self.cell(p);
-        &self.buckets[(cell.y * self.grid.x + cell.x) as usize]
+        buckets.at((cell.y * self.grid.x + cell.x) as usize)
     }
 
     /// Whether a rectangle holds a road, or ground that one could have shaped.
     pub(crate) fn touches(&self, min: Vec2, max: Vec2) -> bool {
         let (min, max) = (self.cell(min), self.cell(max));
         (min.y..=max.y).any(|y| {
-            (min.x..=max.x).any(|x| !self.buckets[(y * self.grid.x + x) as usize].is_empty())
+            (min.x..=max.x).any(|x| !self.around.at((y * self.grid.x + x) as usize).is_empty())
         })
     }
 
-    /// The nearest point of each road and place around.
-    fn visit(&self, p: Vec2, mut found: impl FnMut(Near)) {
+    /// The nearest point of each road and place among some of them.
+    fn visit(&self, buckets: &Buckets, p: Vec2, mut found: impl FnMut(Near)) {
         // The pieces of a track follow each other.
-        let mut best: Option<(u32, Near)> = None;
-        for id in self.bucket(p) {
+        let mut best: Option<(&Piece, Measure)> = None;
+        let near =
+            |(piece, at): (&Piece, Measure)| self.tracks[piece.track as usize].near(piece, at);
+        for id in self.bucket(buckets, p) {
             if id & PLACE != 0 {
                 found(self.places[(id ^ PLACE) as usize].near(p));
                 continue;
             }
-            let (t, i) = self.pieces[*id as usize];
-            let near = self.tracks[t as usize].near(i as usize, p);
+            let piece = &self.pieces[*id as usize];
+            let at = piece.measure(p);
             match &mut best {
-                Some((track, best)) if *track == t => {
-                    if near.asphalt < best.asphalt {
-                        *best = near;
+                Some((other, nearest)) if other.track == piece.track => {
+                    if at.asphalt < nearest.asphalt {
+                        best = Some((piece, at));
                     }
                 }
                 _ => {
-                    if let Some((_, near)) = best.replace((t, near)) {
-                        found(near);
+                    if let Some(last) = best.replace((piece, at)) {
+                        found(near(last));
                     }
                 }
             }
         }
-        if let Some((_, near)) = best {
-            found(near);
+        if let Some(last) = best {
+            found(near(last));
         }
     }
 
@@ -494,7 +616,7 @@ impl RoadMap {
     /// Height and normal of the road or sidewalk at a point.
     pub(crate) fn surface(&self, p: Vec2) -> Option<(f32, Vec3)> {
         let mut best: Option<Near> = None;
-        self.visit(p, |near| {
+        self.visit(&self.close, p, |near| {
             // Deep in a tunnel, the surface is that of the mountain.
             if near.outside <= 0.0
                 && !near.buried()
@@ -515,30 +637,31 @@ impl RoadMap {
         ))
     }
 
-    /// On the island of a roundabout, the distance to its curb.
-    pub(crate) fn island_at(&self, p: Vec2) -> Option<f32> {
-        let mut island = None;
-        self.visit(p, |near| {
-            if near.island {
-                island = Some(near.outside);
-            }
-        });
-        island
+    /// See [`Clearance::distance`].
+    pub(crate) fn distance(&self, p: Vec2) -> f32 {
+        self.clearance(p).distance
     }
 
-    /// Distance to the nearest road on the ground, sidewalk included: negative on it.
-    /// Plants grow under bridges and over tunnels.
-    pub(crate) fn distance(&self, p: Vec2) -> f32 {
-        let mut distance = f32::INFINITY;
-        self.visit(p, |near| {
-            // Nor in the mouth of a tunnel, which opens the ground.
-            let mouth =
-                matches!(near.structure, Some((Structure::Tunnel, inside)) if inside < MOUTH + 3.0);
-            if !near.aloof() || mouth {
-                distance = distance.min(near.outside);
+    pub(crate) fn clearance(&self, p: Vec2) -> Clearance {
+        let mut found = Clearance {
+            island: None,
+            distance: f32::INFINITY,
+        };
+        self.visit(&self.close, p, |near| {
+            if near.island {
+                found.island = Some(near.outside);
+            }
+            let bare = match near.structure {
+                Some((Structure::Bridge, _)) => near.room < ROOM,
+                // The mouth opens the ground.
+                Some((Structure::Tunnel, inside)) => inside < MOUTH + 3.0,
+                None => true,
+            };
+            if bare || !near.aloof() {
+                found.distance = found.distance.min(near.outside);
             }
         });
-        distance
+        found
     }
 
     /// Height of the ground once the roads are cut and filled. `cell` is the size of a
@@ -547,7 +670,7 @@ impl RoadMap {
         let (mut low, mut high) = (f32::NEG_INFINITY, f32::INFINITY);
         let mut under: Option<f32> = None;
         let mut island = None;
-        self.visit(p, |near| {
+        self.visit(&self.around, p, |near| {
             if near.aloof() {
                 return;
             }
@@ -590,14 +713,16 @@ impl RoadMap {
     pub(crate) fn crossings(&self) -> Vec<Vec2> {
         let mut crossings = Vec::new();
         let ends = |id: u32| {
-            let (t, i) = self.pieces[id as usize];
-            let knots = &self.tracks[t as usize].knots;
-            (t, knots[i as usize].p, knots[i as usize + 1].p)
+            let piece = &self.pieces[id as usize];
+            let knots = &self.tracks[piece.track as usize].knots;
+            let i = piece.knot as usize;
+            (piece.track, knots[i].p, knots[i + 1].p)
         };
         // Bridges and tunnels go over and under the other roads.
         let apart_from_the_ground = |id: u32| {
-            let (t, i) = self.pieces[id as usize];
-            self.tracks[t as usize].span_of(i as usize).is_some()
+            let piece = &self.pieces[id as usize];
+            let track = &self.tracks[piece.track as usize];
+            track.span_of(piece.knot as usize).is_some()
         };
         let side = |a: Vec2, b: Vec2, p: Vec2| (b - a).perp_dot(p - a);
         let mut seen = HashSet::new();
@@ -606,7 +731,7 @@ impl RoadMap {
             if apart_from_the_ground(id) {
                 continue;
             }
-            for other in self.bucket((a + b) * 0.5) {
+            for other in self.bucket(&self.around, (a + b) * 0.5) {
                 if other & PLACE != 0 || *other <= id || apart_from_the_ground(*other) {
                     continue;
                 }
@@ -636,46 +761,25 @@ impl RoadMap {
 }
 
 impl Track {
-    fn near(&self, i: usize, p: Vec2) -> Near {
-        let (a, b) = (&self.knots[i], &self.knots[i + 1]);
-        let axis = b.p - a.p;
-        let length = axis.length();
-        let t = (p - a.p).dot(axis) / (length * length);
-        let on = t.clamp(0.0, 1.0);
-        let past = (t - on).abs() * length;
-        // The road is cut square at its ends.
-        let end = if t < 0.0 {
-            i == 0
-        } else {
-            t > 1.0 && i + 2 == self.knots.len()
-        };
-        let lateral = if end {
-            axis.perp_dot(p - a.p).abs() / length
-        } else {
-            p.distance(a.p + axis * on)
-        };
-        let beyond = |half: f32| {
-            if end {
-                (lateral - half).max(past)
-            } else {
-                lateral - half
-            }
-        };
-        let (half, side) = (self.profile.half_width(), self.profile.side());
+    fn near(&self, piece: &Piece, at: Measure) -> Near {
+        let i = piece.knot as usize;
+        let (a, b, length) = (&self.knots[i], &self.knots[i + 1], piece.length);
+        let side = self.profile.side();
         let structure = self.span_of(i).map(|span| {
-            let along = a.along + on * length;
+            let along = a.along + at.on * length;
             let inside =
                 (along - self.knots[span.from].along).min(self.knots[span.to].along - along);
             (span.kind, inside)
         });
         Near {
-            asphalt: beyond(half),
-            outside: beyond(half + side.width),
-            height: a.height.lerp(b.height, on),
+            asphalt: at.asphalt,
+            outside: at.beyond(piece.half_width + side.width),
+            height: a.height.lerp(b.height, at.on),
             side,
-            slope: axis / (length * length) * (b.height - a.height),
+            slope: piece.axis / (length * length) * (b.height - a.height),
             island: false,
             structure,
+            room: (a.height - a.floor).lerp(b.height - b.floor, at.on),
         }
     }
 }

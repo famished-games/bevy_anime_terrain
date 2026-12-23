@@ -4,11 +4,13 @@
 use bevy::{
     asset::RenderAssetUsages,
     math::URect,
-    mesh::{Indices, PrimitiveTopology},
+    mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     prelude::*,
 };
 
-use crate::{AnimeTerrainStyle, Horizon, TerrainData, data::smoothstep, noise::fbm};
+use crate::{
+    AnimeTerrainStyle, Horizon, TerrainData, data::smoothstep, ground::COARSEST, noise::fbm,
+};
 
 /// Rings of vertices around the map, closer to each other near its border.
 const RINGS: usize = 15;
@@ -75,10 +77,15 @@ struct Edge {
     snow: f32,
 }
 
+/// Cells of the map from one vertex of the border to the next.
+fn stride(cells: UVec2) -> u32 {
+    (2 * (cells.x + cells.y)).div_ceil(AROUND).max(1)
+}
+
 /// All around the map, clockwise seen from above.
 fn border(data: &TerrainData) -> Vec<Edge> {
     let cells = data.cells;
-    let stride = (2 * (cells.x + cells.y)).div_ceil(AROUND).max(1);
+    let stride = stride(cells);
     let inner = 6.min(cells.min_element());
     let cell = data.size / cells.as_vec2();
     let edge = |vertex: UVec2, inwards: IVec2, out: Vec2| {
@@ -193,7 +200,27 @@ pub(crate) fn mesh(data: &TerrainData) -> Mesh {
             indices.extend([a, b, c, b, d, c]);
         }
     }
-    let mesh = Mesh::new(
+    // Seen from afar, the map is coarser than the first ring, and lower in places: a skirt
+    // hangs from the ring, down to the lowest it may be.
+    let coarsest = ((COARSEST / stride(data.cells)) as usize + 1).min(count / 2);
+    for depth in 0..2 {
+        for (i, edge) in edges.iter().enumerate() {
+            let beside = (0..=2 * coarsest).map(|k| heights[(i + count - coarsest + k) % count]);
+            let low = beside.fold(f32::INFINITY, f32::min) - 0.1;
+            let [x, top, z] = positions[i];
+            positions.push([x, if depth == 0 { top } else { top.min(low) }, z]);
+            // Barely outside, to be painted as what is.
+            uvs.push((edge.place / data.size + 0.5 + edge.out * 1e-4).to_array());
+            covers.push(covers[i]);
+        }
+    }
+    let skirt = RINGS * count;
+    for i in 0..count {
+        let [a, b] = [i, (i + 1) % count].map(|i| (skirt + i) as u32);
+        let (c, d) = (a + count as u32, b + count as u32);
+        indices.extend([a, c, b, b, c, d]);
+    }
+    let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     )
@@ -201,15 +228,18 @@ pub(crate) fn mesh(data: &TerrainData) -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
     .with_inserted_indices(Indices::U32(indices))
     .with_computed_smooth_normals();
-    // Steep sides are bare, as on the map.
-    if let Some(normals) = mesh
-        .attribute(Mesh::ATTRIBUTE_NORMAL)
-        .and_then(|n| n.as_float3())
+    if let Some(VertexAttributeValues::Float32x3(normals)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
     {
-        for (i, (cover, normal)) in covers.iter_mut().zip(normals).enumerate() {
+        // Steep sides are bare, as on the map.
+        for (i, (cover, normal)) in covers.iter_mut().zip(&*normals).take(skirt).enumerate() {
             let part = ((i / count) as f32 / (RINGS - 1) as f32).powf(2.4);
             let steep = smoothstep(0.84, 0.7, normal[1]);
             cover[0] = cover[0].lerp(steep, smoothstep(0.0, 0.08, part));
+        }
+        // The skirt gets the light of the ground it hangs from.
+        for i in skirt..normals.len() {
+            normals[i] = normals[i % count];
         }
     }
     mesh.with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, covers)
@@ -237,18 +267,38 @@ mod tests {
         let data = crate::data::tests::flat(UVec2::new(100, 70));
         let mesh = mesh(&data);
         let (positions, indices) = corners(&mesh);
-        let count = positions.len() / RINGS;
+        // The skirt adds two.
+        let count = positions.len() / (RINGS + 2);
         for p in &positions[..count] {
             let gap = data.size * 0.5 - p.xz().abs();
             assert!(gap.min_element().abs() < 1e-3, "{p}");
             assert!((p.y - data.bed_at(p.xz()).max(p.y)).abs() < 1e-3);
         }
-        for p in &positions[count..] {
+        for p in &positions[count..RINGS * count] {
             assert!(!data.contains(p.xz()) && p.is_finite(), "{p}");
         }
         for t in indices.chunks(3) {
             let [a, b, c] = [t[0], t[1], t[2]].map(|i| positions[i]);
             assert!((b - a).cross(c - a).y >= -1e-3, "{a} {b} {c}");
+        }
+    }
+
+    #[test]
+    fn its_skirt_hides_a_coarser_map() {
+        let mut data = crate::data::tests::flat(UVec2::new(100, 70));
+        for (i, h) in data.heights.values.iter_mut().enumerate() {
+            *h = ((i * 7919) % 13) as f32;
+        }
+        let (positions, _) = corners(&mesh(&data));
+        let count = positions.len() / (RINGS + 2);
+        for i in 0..count {
+            let (top, foot) = (
+                positions[RINGS * count + i],
+                positions[(RINGS + 1) * count + i],
+            );
+            assert_eq!(top, positions[i]);
+            // The lowest there is around, in such an uneven country.
+            assert!(foot.xz() == top.xz() && foot.y < 0.0, "{foot}");
         }
     }
 

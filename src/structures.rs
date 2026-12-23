@@ -5,11 +5,9 @@ use bevy::prelude::*;
 
 use crate::{
     road_mesh::{Builder, Matter, Vertex, at, flat, rgb},
-    roads::{ABUTMENT, FRONT, Portal, RoadMap, Span, Structure, Track, right_of},
+    roads::{ABUTMENT, DECK, FRONT, Portal, RoadMap, Span, Structure, Track, right_of},
 };
 
-/// Thickness of a bridge under its asphalt.
-const DECK: f32 = 1.1;
 /// Greatest distance between two piers.
 const PIERS: f32 = 24.0;
 /// Thickness of the front wall of a tunnel.
@@ -170,7 +168,6 @@ fn vault(builder: &mut Builder, track: &Track, span: &Span) {
 /// The front wall of a mouth of a tunnel, from the cut of the road up to above the slope
 /// of the mountain, with the opening of the vault.
 pub(crate) fn front_wall(builder: &mut Builder, portal: &Portal) {
-    let (stone, top_stone) = (rgb(0xAE, 0xA8, 0x9C), rgb(0x8E, 0x8A, 0x82));
     let right = flat(right_of(portal.inward));
     let (out, inward) = (-flat(portal.inward), flat(portal.inward));
     let base = portal.center.y;
@@ -196,6 +193,13 @@ pub(crate) fn front_wall(builder: &mut Builder, portal: &Portal) {
         base + portal.wall + (portal.rise - OVERLAP) * (1.0 - t * t).sqrt()
     };
     let point = |x: f32, y: f32| at(portal.center.xz(), y) + right * x;
+    let data = Vec4::new(
+        half,
+        portal.wall,
+        portal.rise - OVERLAP,
+        Matter::Masonry as u32 as f32,
+    );
+    let uv = |p: Vec3| Vec2::new((p - portal.center).dot(right), p.y - base);
     let mut xs: Vec<f32> = (0..=(FRONT as usize * 4))
         .map(|i| i as f32 * 0.5 - FRONT)
         .chain([-half, half])
@@ -217,22 +221,12 @@ pub(crate) fn front_wall(builder: &mut Builder, portal: &Portal) {
         };
         let (l0, l1) = (lower(x0), lower(x1));
         if t0 > l0 && t1 > l1 {
-            builder.fan(
-                &[point(x0, l0), point(x1, l1), point(x1, t1), point(x0, t0)],
-                out,
-                stone,
-            );
+            let face = [point(x0, l0), point(x1, l1), point(x1, t1), point(x0, t0)];
+            builder.flat(&face, out, data, uv);
         }
         // Its top, as thick as the wall.
-        builder.fan(
-            &[
-                point(x0, t0),
-                point(x1, t1),
-                point(x1, t1) + inward * WALL,
-                point(x0, t0) + inward * WALL,
-            ],
-            Vec3::Y,
-            top_stone,
-        );
+        let depth = inward * WALL;
+        let (a, b) = (point(x0, t0), point(x1, t1));
+        builder.flat(&[a, b, b + depth, a + depth], Vec3::Y, data, uv);
     }
 }

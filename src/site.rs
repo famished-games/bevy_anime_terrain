@@ -15,7 +15,7 @@ use crate::{
     edits::{Surface, sample_density, sample_surface},
     landforms::{islands, mountains, terraces},
     material::linear,
-    noise::{fbm, hash, noise, random},
+    noise::{NOISE_MOST, fbm, hash, noise, random},
     roads::RoadMap,
 };
 
@@ -223,12 +223,35 @@ impl<'a> Site<'a> {
             roads: self.roads.clone(),
             dirty: None,
         };
-        let cover = par_grid(texels, |x, y| {
-            self.cover(&data, texel_center(x, y, self.resolution, size))
+        let (width, count) = (
+            texels.width() as usize,
+            (texels.width() * texels.height()) as usize,
+        );
+        let left = texels.min.x;
+        let mut mask = vec![0; count];
+        let mut surfaces = vec![[0; 3]; count];
+        let mut paved = vec![false; count];
+        let rows = (texels.min.y..)
+            .zip(mask.chunks_mut(width))
+            .zip(surfaces.chunks_mut(width))
+            .zip(paved.chunks_mut(width));
+        in_parallel_from(count, rows, |(((y, mask), surfaces), paved)| {
+            let texels = mask.iter_mut().zip(surfaces).zip(paved);
+            for (x, ((mask, surfaces), paved)) in (left..).zip(texels) {
+                let cover = self.cover(&data, texel_center(x, y, self.resolution, size));
+                (*mask, *surfaces, *paved) = (cover.grass, cover.surfaces, cover.paved);
+            }
         });
-        data.mask = cover.map(|cover| cover.grass);
-        data.surfaces = cover.map(|cover| cover.surfaces);
-        data.paved = cover.map(|cover| cover.paved);
+        let rect = texels;
+        data.mask = Grid { rect, values: mask };
+        data.surfaces = Grid {
+            rect,
+            values: surfaces,
+        };
+        data.paved = Grid {
+            rect,
+            values: paved,
+        };
         data
     }
 
@@ -240,12 +263,26 @@ impl<'a> Site<'a> {
 
         // What the rules say.
         let rules = &terrain.surfaces;
-        let uneven = if rules.is_empty() {
-            0.0
-        } else {
-            fbm(p / 9.0, 3, terrain.seed ^ 0x50F)
-        };
         let slope = normal.y.clamp(-1.0, 1.0).acos();
+        let above = height - terrain.water_level.unwrap_or(0.0);
+        // They end along uneven lines: elsewhere, no need of this noise, which takes time.
+        let close = |value: f32, from: f32, to: f32, reach: f32| {
+            let reach = reach * NOISE_MOST;
+            value + reach > from && value - reach < to
+        };
+        let beach = rules.beach.max(0.0);
+        let uneven = rules
+            .rock_slope
+            .is_some_and(|from| close(slope, from - 0.07, from + 0.07, 0.16))
+            || rules.snow_line.is_some_and(|line| {
+                close(slope, 0.75, 0.95, 0.2) || close(height, line - 3.0, line + 3.0, 14.0)
+            })
+            || beach > 0.0 && close(above, beach * 0.7, beach, beach * 0.6);
+        let uneven = if uneven {
+            fbm(p / 9.0, 3, terrain.seed ^ 0x50F)
+        } else {
+            0.0
+        };
         let rock = rules.rock_slope.map_or(0.0, |from| {
             smoothstep(from - 0.07, from + 0.07, slope + uneven * 0.16)
         });
@@ -254,14 +291,12 @@ impl<'a> Site<'a> {
             let holds = 1.0 - smoothstep(0.75, 0.95, slope + uneven * 0.2);
             smoothstep(line - 3.0, line + 3.0, height + uneven * 14.0) * holds
         });
-        let sand = terrain.water_level.map_or(0.0, |level| {
-            let beach = rules.beach.max(0.0);
-            if beach == 0.0 {
-                return 0.0;
-            }
-            let above = height - level + uneven * beach * 0.6;
+        let sand = if beach > 0.0 && terrain.water_level.is_some() {
+            let above = above + uneven * beach * 0.6;
             (1.0 - smoothstep(beach * 0.7, beach, above)) * (1.0 - rock)
-        });
+        } else {
+            0.0
+        };
         let steepest = terrain.max_grass_slope.cos();
         let gentle = smoothstep(steepest - 0.06, steepest + 0.06, normal.y);
         let grass = self.grass(p) * gentle * (1.0 - rock.max(snow).max(sand));
@@ -279,13 +314,13 @@ impl<'a> Site<'a> {
 
         let mut paved = false;
         if let Some(roads) = &self.roads {
-            if let Some(border) = roads.island_at(p) {
+            let around = roads.clearance(p);
+            if let Some(border) = around.island {
                 let bare = surfaces.iter().sum::<f32>().min(1.0);
                 grass = smoothstep(0.1, 0.5, border) * (1.0 - bare);
             } else {
-                let distance = roads.distance(p);
-                paved = distance < 0.15;
-                grass *= smoothstep(0.1, 0.5, distance);
+                paved = around.distance < 0.15;
+                grass *= smoothstep(0.1, 0.5, around.distance);
             }
         }
         if terrain.water_level.is_some_and(|level| height <= level) {
@@ -468,15 +503,26 @@ fn par_grid<T: Clone + Default + Send>(
             *cell = value(rect.min.x + x, rect.min.y + y);
         }
     };
-    if values.len() < 600 {
-        values
-            .chunks_mut((width * ROWS).max(1))
-            .enumerate()
-            .for_each(fill);
-    } else {
-        in_parallel(values.chunks_mut(width * ROWS).enumerate(), fill);
-    }
+    let count = values.len();
+    in_parallel_from(
+        count,
+        values.chunks_mut((width * ROWS).max(1)).enumerate(),
+        fill,
+    );
     Grid { rect, values }
+}
+
+/// [`in_parallel`], but only if there are enough values for it to be worth it.
+fn in_parallel_from<T>(
+    values: usize,
+    jobs: impl Iterator<Item = T> + Send,
+    run: impl Fn(T) + Sync,
+) {
+    if values < 600 {
+        jobs.for_each(run);
+    } else {
+        in_parallel(jobs, run);
+    }
 }
 
 /// Centre of a texel of a map stretched over the terrain.

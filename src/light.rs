@@ -7,16 +7,18 @@ use bevy::{
         fullscreen_material::{FullscreenMaterial, FullscreenMaterialPlugin},
         tonemapping::tonemapping,
     },
-    ecs::schedule::ScheduleConfigs,
-    ecs::system::BoxedSystem,
+    ecs::{query::QueryItem, schedule::ScheduleConfigs, system::BoxedSystem},
     platform::collections::HashMap,
     post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter, bloom},
     prelude::*,
-    render::{RenderApp, extract_component::ExtractComponent, render_resource::ShaderType},
+    render::{
+        Render, RenderApp, RenderSystems, extract_component::ExtractComponent,
+        render_resource::ShaderType, sync_component::SyncComponent,
+    },
     shader::ShaderRef,
 };
 
-use crate::{AnimeTerrainStyle, TerrainView};
+use crate::{AnimeTerrainStyle, TerrainQuality, TerrainView, quality::renew_bind_groups};
 
 const RAYS_SHADER: &str = "embedded://bevy_anime_terrain/shaders/rays.wesl";
 /// Below this height of the sun, in degrees, the moon lights the scene.
@@ -44,14 +46,28 @@ pub struct StyledSun;
 
 /// On the camera: halos around what is bright, and rays of the sun between what hides it.
 /// See [`AnimeTerrainStyle::glow`] and [`AnimeTerrainStyle::rays`].
-#[derive(Component, ExtractComponent, ShaderType, Clone, Copy, Debug, Default)]
-#[extract_app(RenderApp)]
+#[derive(Component, ShaderType, Clone, Copy, Debug, Default)]
 #[require(Bloom)]
 pub struct StyledView {
     /// On the screen, then how strong the rays are, and the width of the screen for its
     /// height.
     sun: Vec4,
     tint: Vec4,
+}
+
+impl SyncComponent<RenderApp> for StyledView {
+    type Target = Self;
+}
+
+impl ExtractComponent<RenderApp> for StyledView {
+    type QueryData = &'static Self;
+    type QueryFilter = ();
+    type Out = Self;
+
+    /// Without rays to draw, there is no need to copy the picture.
+    fn extract_component(view: QueryItem<'_, '_, Self::QueryData>) -> Option<Self> {
+        (view.sun.z > 0.001).then_some(*view)
+    }
 }
 
 impl FullscreenMaterial for StyledView {
@@ -158,6 +174,13 @@ pub(crate) fn plugin(app: &mut App) {
                 light_views.after(TransformSystems::Propagate),
             ),
         );
+    // The rays come and go.
+    if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+        render_app.add_systems(
+            Render,
+            renew_bind_groups::<StyledView>.in_set(RenderSystems::PrepareResourcesFlush),
+        );
+    }
 }
 
 fn place_sun(
@@ -190,6 +213,7 @@ fn light_views(
     styles: Query<&AnimeTerrainStyle>,
     suns: Query<(&GlobalTransform, &DirectionalLight)>,
     shown: Res<TerrainView>,
+    quality: Res<TerrainQuality>,
     mut views: Query<LitView>,
     // The brightness given by the game, then the one set here.
     mut ambient: Local<HashMap<Entity, (f32, f32)>>,
@@ -212,10 +236,8 @@ fn light_views(
             }
         }
         // The other views are there to be read.
-        let painted = f32::from(matches!(
-            *shown,
-            TerrainView::Normal | TerrainView::Wireframe
-        ));
+        let painted = matches!(*shown, TerrainView::Normal | TerrainView::Wireframe);
+        let painted = f32::from(painted && quality.glow);
         let glow = style.glow.clamp(0.0, 1.0) * painted;
         if bloom.intensity != glow * 0.3 {
             *bloom = Bloom {
