@@ -223,6 +223,26 @@ fn views() {
     );
 }
 
+/// The marks in the snow.
+#[test]
+fn snow_tracks() {
+    let number = |source: &str, name: &str| -> f32 {
+        let start = source.find(&format!("const {name}: f32 = ")).expect(name);
+        let line = source[start..].lines().next().unwrap();
+        let value = line.split('=').nth(1).unwrap().trim().trim_end_matches(';');
+        value
+            .split('*')
+            .map(|v| v.trim().parse::<f32>().unwrap())
+            .product()
+    };
+    let (rust, wesl) = (include_str!("snow.rs"), include_str!("shaders/ground.wesl"));
+    assert_eq!(number(rust, "DEEPEST"), number(wesl, "TRACK_DEEPEST"));
+    assert_eq!(number(rust, "HIGHEST"), number(wesl, "TRACK_HIGHEST"));
+    // 32 chunks of 64 texels.
+    assert_eq!(number(rust, "TEXEL") * 2048.0, number(wesl, "SPAN"));
+    assert!(rust.contains("const SIDE: u32 = 64;") && rust.contains("const WINDOW: i32 = 32;"));
+}
+
 /// The parser itself: a field changed on one side only is caught.
 #[test]
 fn catches_a_mismatch() {

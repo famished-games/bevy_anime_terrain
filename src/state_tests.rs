@@ -13,7 +13,7 @@ use bevy::{
 
 use crate::{
     AnimeTerrain, AnimeTerrainPlugin, AnimeTerrainStyle, GroundMaterial, LightShaft, Prop,
-    RoadMaterial, TerrainData, TerrainScene,
+    RoadMaterial, SnowTracks, TerrainData, TerrainScene,
     generate::{Building, Generated, Pending},
     ground::GroundTile,
     plants::PlantLayer,
@@ -108,6 +108,51 @@ fn assets(app: &App) -> [usize; 5] {
         world.resource::<Assets<RoadMaterial>>().len(),
         world.resource::<Assets<ShaftMaterial>>().len(),
     ]
+}
+
+/// The marks in the snow stay when the terrain is built again, on every ground, and go with
+/// it.
+#[test]
+fn tracks_in_the_snow_outlive_a_build() {
+    let mut app = app();
+    app.world_mut().spawn((
+        AnimeTerrain {
+            size: Vec2::splat(40.0),
+            layers: Vec::new(),
+            ..AnimeTerrain::winter()
+        },
+        AnimeTerrainStyle::winter(),
+    ));
+    app.world_mut().spawn(Camera3d::default());
+    settle(&mut app);
+    let before = assets(&app);
+    let entity = terrain(&mut app);
+    let mut tracks = app.world_mut().get_mut::<SnowTracks>(entity).unwrap();
+    tracks.press(Vec2::ZERO, 0.5, 0.2);
+    tracks.puff(Vec3::ZERO, Vec3::Y, 1.0);
+    settle(&mut app);
+    // The texture of the marks, and the mesh of the powder.
+    let after = assets(&app);
+    println!("{before:?} {after:?}");
+    assert_eq!(
+        after.iter().sum::<usize>(),
+        before.iter().sum::<usize>() + 2
+    );
+    recipe(&mut app).seed += 1;
+    settle(&mut app);
+    let world = app.world();
+    let tracks = world.get::<SnowTracks>(entity).unwrap();
+    assert!(tracks.depth_at(Vec2::ZERO) > 0.19);
+    let grounds = world.resource::<Assets<GroundMaterial>>();
+    assert!(grounds.iter().all(|(_, ground)| ground.tracks.is_some()));
+    app.world_mut().despawn(entity);
+    settle(&mut app);
+    let left = assets(&app);
+    assert!(
+        left.iter()
+            .zip(before)
+            .all(|(left, before)| *left <= before)
+    );
 }
 
 fn terrain(app: &mut App) -> Entity {

@@ -305,6 +305,13 @@ pub struct GroundMaterial {
     /// See broad.rs.
     #[texture(9)]
     pub(crate) broad: Handle<Image>,
+    /// See `SnowTracks::window` in snow.rs.
+    #[uniform(10)]
+    pub(crate) window: Vec4,
+    /// How deep the snow is pressed, and how much of it is thrown up.
+    #[texture(11)]
+    #[sampler(12)]
+    pub(crate) tracks: Option<Handle<Image>>,
 }
 
 impl From<&GroundMaterial> for GroundKey {

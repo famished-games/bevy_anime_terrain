@@ -32,6 +32,7 @@ mod material;
 #[cfg(test)]
 mod mirrors;
 mod noise;
+mod packed_snow;
 mod pictures;
 mod plants;
 mod props;
@@ -44,6 +45,7 @@ mod roads;
 mod shafts;
 mod site;
 mod sky;
+mod snow;
 #[cfg(test)]
 mod state_tests;
 mod structures;
@@ -69,6 +71,7 @@ pub use layers::{Habitat, PlantMesh, ScatterLayer, Shading};
 pub use light::{StyledSun, StyledView};
 pub use material::{GroundMaterial, StyleUniform};
 pub use noise::{fbm, noise};
+pub use packed_snow::{PackedSnowMaterial, snowball_mesh};
 pub use pictures::draw_plant;
 pub use props::Prop;
 pub use quality::TerrainQuality;
@@ -77,16 +80,18 @@ pub use road_mesh::RoadMaterial;
 pub use road_plan::{PlanHit, PlanNode, PlanNodeKind, PlanRoad, RoadPlan};
 pub use roads::{CenterLine, GuardRails, RoadEnd, RoadNetwork, RoadPen, RoadProfile, Structure};
 pub use shafts::LightShaft;
+pub use snow::{SnowTrack, SnowTracker, SnowTracks};
 pub use style::AnimeTerrainStyle;
 pub use trees::{Crown, TreeDesign, TreeDetail};
 
 pub mod prelude {
     pub use crate::{
         AnimeTerrain, AnimeTerrainPlugin, AnimeTerrainStyle, CenterLine, GrassSource, GuardRails,
-        Habitat, HeightSource, Horizon, Landform, LandformKind, LightShaft, PlantMesh, Prop,
-        RoadEnd, RoadNetwork, RoadPlan, RoadProfile, ScatterLayer, Shading, StyledSun, StyledView,
-        Surface, SurfaceRules, TerrainData, TerrainFile, TerrainQuality, TerrainScene, TerrainView,
-        TreeDesign,
+        Habitat, HeightSource, Horizon, Landform, LandformKind, LightShaft, PackedSnowMaterial,
+        PlantMesh, Prop, RoadEnd, RoadNetwork, RoadPlan, RoadProfile, ScatterLayer, Shading,
+        SnowTrack, SnowTracker, SnowTracks, StyledSun, StyledView, Surface, SurfaceRules,
+        TerrainData, TerrainFile, TerrainQuality, TerrainScene, TerrainView, TreeDesign,
+        snowball_mesh,
     };
 }
 
@@ -109,6 +114,8 @@ impl Plugin for AnimeTerrainPlugin {
         embedded_asset!(app, "shaders/enlarge.wesl");
         embedded_asset!(app, "shaders/fall.wesl");
         embedded_asset!(app, "shaders/shafts.wesl");
+        embedded_asset!(app, "shaders/powder.wesl");
+        embedded_asset!(app, "shaders/packed_snow.wesl");
         embedded_asset!(app, "meshes/grass.glb");
         embedded_asset!(app, "meshes/grass_far.glb");
         embedded_asset!(app, "meshes/flower.glb");
@@ -132,6 +139,8 @@ impl Plugin for AnimeTerrainPlugin {
             MaterialPlugin::<sky::SkyMaterial>::default(),
             MaterialPlugin::<weather::FallMaterial>::default(),
             MaterialPlugin::<shafts::ShaftMaterial>::default(),
+            MaterialPlugin::<snow::PowderMaterial>::default(),
+            MaterialPlugin::<packed_snow::PackedSnowMaterial>::default(),
             MaterialPlugin::<inspect::InspectMaterial>::default(),
             cull::plugin,
             light::plugin,
@@ -166,6 +175,12 @@ impl Plugin for AnimeTerrainPlugin {
             )
                 .chain()
                 .before(TransformSystems::Propagate),
+        )
+        .add_systems(
+            PostUpdate,
+            (snow::leave_tracks, snow::show_tracks, snow::blow_powder)
+                .chain()
+                .after(TransformSystems::Propagate),
         );
     }
 }

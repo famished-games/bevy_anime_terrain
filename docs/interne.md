@@ -41,6 +41,8 @@ Unités : mètres. Le nord est −Z, l'est +X.
 | `ground.rs`, `surroundings.rs` | maillage du sol, et du décor autour de la carte |
 | `plants.rs`, `cull.rs` | plantes : réglages, puis tri et dessin par la carte graphique |
 | `trees.rs`, `pictures.rs` | arbres fabriqués, et leur image 2D de loin |
+| `snow.rs`, `shaders/powder.wesl` | traces dans la neige (gardées par carrés de 2,56 m, une texture qui suit la caméra) et poudre |
+| `packed_snow.rs`, `shaders/packed_snow.wesl` | boules de neige : forme et matière |
 | `quality.rs`, `shaders/enlarge.wesl` | qualité : plantes moins nombreuses, image dessinée plus petite puis agrandie |
 | `broad.rs` | la forme générale du relief, que suivent les pierres peintes sur les falaises |
 | `style.rs`, `light.rs`, `material.rs` | ambiance, soleil, paramètres envoyés aux shaders |
@@ -75,6 +77,7 @@ des valeurs de `TerrainView` : ils échouent si l'un change sans l'autre. Resten
 * les tons du feuillage : `leaf_color` dans `common.wesl` et `draw_plant` dans `pictures.rs`,
   sinon un arbre change de couleur en devenant une image. Les plantes de `bevy_garden` se
   servent aussi de `leaf_color`, et `bevy_garden/blender/look.py` les imite dans Blender ;
+* `DEEPEST`, `HIGHEST` et la taille de la fenêtre dans `snow.rs`, et leurs copies dans `ground.wesl` ;
 * `rise` dans `broad.rs` et `rise_of` dans `ground.wesl` ;
 * la pierre des rochers (`plant.wesl`) et celle des falaises (`ground.wesl`) ;
 * les valeurs de `TerrainView` et leurs couleurs : `inspect.rs` et `inspect.wesl`.
@@ -131,6 +134,9 @@ SCENE=6 VIEW="250,260,420,0,60,0" SHOT=montagnes.png cargo run --example demo
 
 # Une carte de assets/maps, vue d'un point vers un autre.
 VIEW="-112 5 70 -170 22 -150" SHOT=falaises.png cargo run --release --example map -- falaises
+
+# Un film : 20 images numérotées par seconde. La caméra va d'une vue à l'autre, le soleil vers SUN_END.
+FILM=nuit SECONDS=8 SIZE=960x540 SUN="-60 40" SUN_END="-60 -25" cargo run --release --example map
 
 # L'éditeur, piloté par un fichier de commandes décrites dans editor/src/script.rs.
 SCRIPT=etapes.txt cargo run -p terrain_editor --features script -- assets assets/maps/example.terrain

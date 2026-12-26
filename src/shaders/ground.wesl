@@ -31,6 +31,16 @@ struct Portals {
 // `rise_of` where it is the steepest. See broad.rs.
 @group(constants::MATERIAL_BIND_GROUP) @binding(9) var broad: texture_2d<f32>;
 
+// The marks in the snow, see snow.rs. Middle of what the texture shows, how far from it, then
+// 1 if there is anything.
+@group(constants::MATERIAL_BIND_GROUP) @binding(10) var<uniform> window: vec4<f32>;
+// How deep the snow is pressed, then how much is thrown up around.
+@group(constants::MATERIAL_BIND_GROUP) @binding(11) var tracks: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(12) var tracks_sampler: sampler;
+const SPAN: f32 = 81.92;
+const TRACK_DEEPEST: f32 = 0.6;
+const TRACK_HIGHEST: f32 = 0.3;
+
 // Only for the tiles near a tunnel, see `ground_of` in generate.rs.
 // Whether a point of the ground is in the mouth of a tunnel, where it must open: behind
 // its front wall, under its vault.
@@ -341,13 +351,91 @@ fn sand_at(spot: Spot) -> vec3<f32> {
     return flat_tones(style, spot, grains, grains * vec3<f32>(0.93, 0.88, 0.8), style.sand_shadow.rgb, smoothstep(0.25, 0.75, spot.light.shadow));
 }
 
-fn snow_at(spot: Spot) -> vec3<f32> {
-    let powder = style.snow.rgb * mix(vec3<f32>(0.93, 0.955, 0.985), vec3<f32>(1.0), above(0.36, spot.strokes.r, spot.pixel.x));
-    return flat_tones(style, spot, powder, mix(powder, style.snow_shadow.rgb, 0.45), style.snow_shadow.rgb, crisp(spot.light.shadow));
+fn snow_at(spot: Spot, deep: f32) -> vec3<f32> {
+    var powder = style.snow.rgb * mix(vec3<f32>(0.93, 0.955, 0.985), vec3<f32>(1.0), above(0.36, spot.strokes.r, spot.pixel.x));
+    // Packed at the bottom of a mark, and bluer: in the shade too.
+    let packed = above(0.035, deep, fwidth(deep));
+    powder = mix(powder, style.snow_shadow.rgb * 1.08, 0.55 * packed);
+    let shade = style.snow_shadow.rgb * mix(vec3<f32>(1.0), vec3<f32>(0.76, 0.8, 0.88), packed);
+    return flat_tones(style, spot, powder, mix(powder, shade, 0.45), shade, crisp(spot.light.shadow));
 }
 
 // The land, from the top down: what is under another ground is not painted. As a derivative
 // also reads the next pixels, each is still told a little further than its border.
+// Height of the snow next to its own surface, in metres, around the marks.
+fn pressed(p: vec2<f32>) -> f32 {
+    let mark = textureSampleLevel(tracks, tracks_sampler, p / SPAN, 0.0).rg;
+    return mark.g * TRACK_HIGHEST - mark.r * TRACK_DEEPEST;
+}
+
+struct Marked {
+    spot: Spot,
+    // How deep, in metres.
+    deep: f32,
+}
+
+// The same point, at the bottom or on the walls of the marks: they are only painted, but as
+// if they were dug. `p`: where it is on the terrain.
+fn marked(spot: Spot, p: vec2<f32>) -> Marked {
+    var found = Marked(spot, 0.0);
+    let there = 1.0 - smoothstep(0.75, 1.0, distance(p, window.xy) / max(window.z, 0.01));
+    if (window.w < 0.5 || there <= 0.0) {
+        return found;
+    }
+    // What is deep is seen further along the way of the eye: goes down along it until it
+    // meets the snow.
+    let to_eye = (view.world_position - spot.position) / max(spot.away, 0.01);
+    // Less than it should: the bottom of a footprint must show from the height of a player.
+    let slant = to_eye.xz / max(to_eye.y, 0.45) * 0.5;
+    var depth = 0.0;
+    let first = -pressed(p);
+    var above_snow = first;
+    if (above_snow > 0.004) {
+        let down = 0.05;
+        for (var i = 0; i < 12; i++) {
+            let next = depth + down;
+            let left = -pressed(p - slant * next) - next;
+            if (left <= 0.0) {
+                depth += down * above_snow / max(above_snow - left, 0.0001);
+                break;
+            }
+            depth = next;
+            above_snow = left;
+        }
+    }
+    let at = p - slant * depth;
+    let here = pressed(at);
+    let step = 0.06;
+    let slope = vec2<f32>(
+        pressed(at + vec2<f32>(step, 0.0)) - pressed(at - vec2<f32>(step, 0.0)),
+        pressed(at + vec2<f32>(0.0, step)) - pressed(at - vec2<f32>(0.0, step)),
+    ) / (2.0 * step) * there;
+    // The walls have the tone of the bottom: the mark is one shape.
+    found.deep = max(max(-here, first), 0.0) * there;
+    if (found.deep < 0.002 && dot(slope, slope) < 0.0004) {
+        return found;
+    }
+    // The walls hide the sun.
+    let sunward = spot.light.direction;
+    var hidden = 0.0;
+    for (var i = 1; i <= 7; i++) {
+        let far = f32(i) * f32(i) * 0.014 + 0.02;
+        hidden = max(hidden, pressed(at + sunward.xz * far) - here - max(sunward.y, 0.12) * far);
+    }
+    // Only what is thrown up around turns to the sun or away from it: in the hollow, one tone
+    // for the shade and one for the rest.
+    let around = 1.0 - smoothstep(0.01, 0.05, found.deep);
+    let normal = normalize(spot.normal - vec3<f32>(slope.x, 0.0, slope.y) * 0.7 * around);
+    var turn = dot(normal - spot.normal, sunward);
+    turn = max(turn, turn * 0.5);
+    found.spot.normal = normal;
+    found.spot.light.value += turn;
+    found.spot.value += turn;
+    found.spot.pixel.z = max(fwidth(found.spot.value), 0.02);
+    found.spot.light.shadow *= 1.0 - smoothstep(0.0, 0.03, hidden * there);
+    return found;
+}
+
 fn land_at(land: Land, uv: vec2<f32>, x: vec3<f32>, y: vec3<f32>, smooth_normal: vec3<f32>, around: bool) -> vec3<f32> {
     let spot = land.spot;
     let on_snow = land.cover.g + land.edge * 0.8;
@@ -393,13 +481,20 @@ fn land_at(land: Land, uv: vec2<f32>, x: vec3<f32>, y: vec3<f32>, smooth_normal:
     }
     color = mix(color, stone, rocky);
     if (snowy > 0.0) {
-        color = mix(color, snow_at(spot), snowy);
+        let mark = marked(spot, (uv - 0.5) * style.extent.xy);
+        color = mix(color, snow_at(mark.spot, mark.deep), snowy);
     }
     if (style.weather.y > 0.0) {
         let bare = 1.0 - smoothstep(0.35, 0.55, on_grass);
         color = mix(color, puddle(style, color, spot.position), puddles(style, spot.position, spot.normal) * bare * (1.0 - snowy));
     }
-    return snowed(style, spot.light, color, top, spot.strokes.b);
+    if (style.cover.x <= 0.0) {
+        return color;
+    }
+    // A thin layer: what is under it shows in the marks.
+    let mark = marked(spot, (uv - 0.5) * style.extent.xy);
+    let white = snowed(style, mark.spot.light, color, top, spot.strokes.b);
+    return mix(white, color, above(0.03, mark.deep, fwidth(mark.deep)));
 }
 
 // What still water reflects of the air.

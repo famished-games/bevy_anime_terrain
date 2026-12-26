@@ -97,6 +97,38 @@ au sol, seule, garde le ciel clair. Dans l'éditeur : **Ambiance > Météo** (Be
 Orage, Neige, puis un curseur par champ, et Rafales). Coût mesuré sur Stelvio : de 2,7 à 2,9 ms par image
 quel que soit le temps, contre 2,8 ms par beau temps.
 
+## Traces dans la neige
+
+| Neige épaisse (`surfaces.snow_line`, ou peinte) | Fine couche (`snow_cover`) |
+|---|---|
+| ![traces](images/snow_tracks.jpg) | ![fine couche](images/snow_tracks_thin.jpg) |
+
+`SnowTracker` se pose sur tout ce qui bouge. Rien ne se passe là où il n'y a pas de neige.
+
+| Champ | `steps()` | Effet |
+|---|---|---|
+| `track` | `Steps` | `Steps { stride, foot, apart }` : des pas ; `Furrow { width }` : un sillon |
+| `depth` | 0,2 | profondeur, en mètres (au plus 0,6 ; 0,12 dans une fine couche) |
+| `powder` | 1 | poudre soulevée, 0 pour aucune |
+| `height` | 0 | hauteur de l'origine quand l'objet touche le sol : le rayon, pour une boule |
+
+`SnowTracks`, sur le terrain, sert au reste. Les points sont locaux au terrain :
+
+```rust,ignore
+tracks.press(p, 0.24, 0.16);                // un creux rond : rayon, profondeur
+tracks.drag(from, to, 0.5, 0.2);            // un sillon : largeur, profondeur
+tracks.puff(p, Vec3::Y * 2.0, 0.5);         // de la poudre : vitesse, quantité
+let sunk = tracks.depth_at(p);              // pour enfoncer un personnage
+```
+
+Pour une boule ou un bonhomme de neige, `snowball_mesh(graine)` donne une boule tassée à la main
+(1 m de rayon, à mettre à l'échelle) et `PackedSnowMaterial::new(style, data, &art)` la peint comme
+la neige du sol : voir `examples/snow.rs`.
+
+La neige qui tombe (`snowfall`) rebouche les traces : quatre minutes à fond pour les plus
+profondes. Les couleurs sont celles du style, `snow` et `snow_shadow`. Les traces ne sont pas
+enregistrées dans les fichiers `.terrain`.
+
 ## Ombres dessinées
 
 | Champ | Au départ | Effet |
@@ -141,7 +173,7 @@ quel que soit le temps, contre 2,8 ms par beau temps.
 | ![îles](images/horizon_islands.jpg)<br>`Islands` |  |
 
 **Si le jeu rame**, baissez d'abord `haze_range` : c'est la distance de vue. Voyez aussi
-[`TerrainQuality`](../README.md#petites-cartes-graphiques), qui ne touche pas à l'ambiance.
+[`TerrainQuality`](guide.md#petites-cartes-graphiques), qui ne touche pas à l'ambiance.
 
 **Autour de la carte.** Avec `surroundings`, le bord continue en collines jusqu'à la brume.
 C'est un décor : on n'y roule pas, rien n'y est posé, `height_at` et `raycast` l'ignorent.

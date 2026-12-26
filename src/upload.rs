@@ -20,7 +20,7 @@ use bevy::{
 pub(crate) struct MapUpdate {
     pub image: AssetId<Image>,
     pub rect: URect,
-    /// Texels of `rect` only, 4 bytes each.
+    /// Texels of `rect` only.
     pub pixels: Vec<u8>,
     /// Frames spent waiting for the texture, which may not exist yet, or any more.
     pub age: u32,
@@ -70,7 +70,7 @@ fn write(
             &update.pixels,
             TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(size.x * 4),
+                bytes_per_row: Some(update.pixels.len() as u32 / size.y.max(1)),
                 rows_per_image: None,
             },
             Extent3d {

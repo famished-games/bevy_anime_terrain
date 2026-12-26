@@ -217,6 +217,11 @@ struct Complete {
 }
 
 impl TerrainAssets {
+    /// Every material of the ground.
+    pub(crate) fn grounds(&self) -> [&Handle<GroundMaterial>; 2] {
+        [&self.ground, &self.mouths]
+    }
+
     /// What may have a hole is drawn even where it is hidden: only the tiles which need one.
     fn ground_of(
         &self,
@@ -397,6 +402,9 @@ pub(crate) fn finish_builds(
                 rock: art.rock.clone(),
                 portals: default(),
                 broad: broad.clone(),
+                // See snow.rs.
+                window: Vec4::ZERO,
+                tracks: None,
             };
             let mouths = ground_materials.add(GroundMaterial {
                 portals: PortalUniform::new(data.roads.as_deref()),
@@ -592,7 +600,7 @@ pub(crate) fn finish_builds(
             }
         }
         if let Some((shapes, covers)) = new_layers {
-            for ground in [&assets.ground, &assets.mouths] {
+            for ground in assets.grounds() {
                 if let Some(mut material) = ground_materials.get_mut(ground) {
                     material.style = uniform.clone();
                 }
@@ -791,7 +799,7 @@ pub(crate) fn apply_style(
                 }
             }
         }
-        for ground in [&assets.ground, &assets.mouths] {
+        for ground in assets.grounds() {
             if let Some(mut material) = ground_materials.get_mut(ground) {
                 material.style = uniform.clone();
             }

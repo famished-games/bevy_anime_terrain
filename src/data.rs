@@ -56,6 +56,7 @@ const DEEPEST: f32 = 12.0;
 ///
 /// Positions are local to the terrain, whose centre is the origin.
 #[derive(Component, Clone, Debug)]
+#[require(crate::SnowTracks)]
 pub struct TerrainData {
     pub(crate) size: Vec2,
     /// Cells of the height grid, which has one more vertex on each axis.
@@ -194,6 +195,15 @@ impl TerrainData {
     pub fn grass_at(&self, p: Vec2) -> f32 {
         let t = self.texel_at(p);
         self.mask.get(t.x, t.y) as f32 / 255.0
+    }
+
+    /// How much of the ground is a snowfield, from 0 to 1. The snow of
+    /// [`AnimeTerrainStyle::snow_cover`](crate::AnimeTerrainStyle::snow_cover) is not
+    /// counted: it lies on everything.
+    pub fn snow_at(&self, p: Vec2) -> f32 {
+        let t = self.texel_at(p);
+        let [_, snow, _] = self.surfaces.get(t.x, t.y);
+        f32::from(snow) / 255.0
     }
 
     /// What the ground is mostly made of, for footsteps or tyres. See also
